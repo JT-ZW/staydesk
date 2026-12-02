@@ -1,7 +1,7 @@
-import {browser} from '$app/environment';
+import {browser} from '$app/env';
 import {redirect} from '@sveltejs/kit';
-import {hasDemoSession} from '$lib/demo-session.js';
-import {configured,supabase} from '$lib/supabase.js';
+import {hasDemoSession} from '#lib/demo-session.js';
+import {configured,supabase} from '#lib/supabase.js';
 
 export const ssr = false;
 export const prerender = true;

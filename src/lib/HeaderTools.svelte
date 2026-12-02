@@ -1,6 +1,6 @@
-﻿<script>
+<script>
   import {onMount} from 'svelte';
-  import {history,markAllRead,restoreHistory} from '$lib/feedback.js';
+  import {history,markAllRead,restoreHistory} from '#lib/feedback.js';
   export let showNotifications = false, profile = null, onSignOut = undefined;
 
   let open = '', controls, bellButton, themeButton, profileButton, mode = 'system', systemDark = false, media;

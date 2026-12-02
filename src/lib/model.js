@@ -14,11 +14,15 @@ export function conflict(bookings, candidate) {
   return conflictingStays(bookings,candidate).length > 0;
 }
 export function conflictingStays(bookings, candidate) {
-  if (candidate.status !== 'Confirmed' || !candidate.start || !candidate.end || candidate.end <= candidate.start) return [];
+  if (candidate.status === 'Cancelled' || !candidate.start || !candidate.end || candidate.end <= candidate.start) return [];
   return bookings.filter(b => b.id !== candidate.id && b.status === 'Confirmed' &&
-    b.property === candidate.property && (!b.room || !candidate.room || b.room === candidate.room) &&
+    b.property === candidate.property &&
     b.start < candidate.end && candidate.start < b.end);
 }
+export function changesBookingAllocation(candidate, original) {
+  return !original || ['property','room','start','end','status'].some(key => (candidate[key] ?? '') !== (original[key] ?? ''));
+}
+
 export function seed() {
   return {
     properties: [{id:'p1',name:'Jacaranda House',rooms:['Garden Room','Loft Suite'],mode:'Both'},{id:'p2',name:'The Courtyard',rooms:[],mode:'Whole unit'}],
@@ -59,18 +63,14 @@ export function inventory(properties) {
     : [{property:p.id,room:''}]);
 }
 
-export function occupancy(spaces, bookings, day) {
+export function occupancy(spaces, bookings, day, propertyWide = false) {
   const confirmed = bookings.filter(b => b.status === 'Confirmed' && b.start <= day && day < b.end);
-  return spaces.filter(space => confirmed.some(b => b.property === space.property && (!b.room || b.room === space.room))).length;
+  return spaces.filter(space => confirmed.some(b => b.property === space.property && (propertyWide || !b.room || b.room === space.room))).length;
 }
 
 
-export function bookingAlternatives(bookings, candidate, property, today = dateKey()) {
-  if (!property || !conflict(bookings,candidate)) return {spaces:[],dates:[]};
-  const spaces = [
-    ...(property.mode !== 'Rooms' ? [''] : []),
-    ...(property.mode !== 'Whole unit' ? property.rooms : [])
-  ].filter(room => room !== candidate.room && !conflict(bookings,{...candidate,room}));
+export function bookingAlternatives(bookings, candidate, today = dateKey()) {
+  if (!conflict(bookings,candidate)) return [];
   const dates = [];
   for (let distance = 1; distance <= 30 && dates.length < 3; distance++) {
     for (const shift of [distance,-distance]) {
@@ -80,7 +80,7 @@ export function bookingAlternatives(bookings, candidate, property, today = dateK
       if (dates.length === 3) break;
     }
   }
-  return {spaces,dates};
+  return dates;
 }
 
 

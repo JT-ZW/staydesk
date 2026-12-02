@@ -15,5 +15,5 @@ export function startDemoSession() {
 }
 
 export function endDemoSession() {
-  sessionStorage.removeItem(key);
+  try { sessionStorage.removeItem(key); } catch {}
 }

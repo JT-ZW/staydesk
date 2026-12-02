@@ -1,7 +1,7 @@
 <script>
-  import {workspaceSettings, documentNumber} from '$lib/settings.js';
-  import GuestDocument from '$lib/GuestDocument.svelte';
-  import {dateKey,offset} from '$lib/model.js';
+  import {workspaceSettings, documentNumber} from '#lib/settings.js';
+  import GuestDocument from '#lib/GuestDocument.svelte';
+  import {dateKey,offset} from '#lib/model.js';
   export let settings, documents, onSave, onPreview;
 
   const sections = [['Business profile','Contact details and guest-facing identity'],['Booking defaults','Stay times, booking status, and sources'],['Currencies','Accepted currencies and booking default'],['Guest documents','Branding, numbering, and issued documents']];

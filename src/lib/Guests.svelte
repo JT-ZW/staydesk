@@ -1,6 +1,6 @@
 <script>
-  import {dateKey} from '$lib/model.js';
-  import {guestDirectory,initials,formatGuestRevenue} from '$lib/directory.js';
+  import {dateKey} from '#lib/model.js';
+  import {guestDirectory,initials,formatGuestRevenue} from '#lib/directory.js';
   export let guests, bookings, onAdd, onEdit, onBook;
   const pageSize = 10;
   let search = '', type = 'All guests', page = 1;

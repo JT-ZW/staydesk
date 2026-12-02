@@ -1,8 +1,9 @@
-﻿<script>
+<script>
+  import Brand from '#lib/Brand.svelte';
   import {goto} from '$app/navigation';
   import {page} from '$app/state';
-  import {runProcess} from '$lib/feedback.js';
-  import {configured,supabase} from '$lib/supabase.js';
+  import {runProcess} from '#lib/feedback.js';
+  import {configured,supabase} from '#lib/supabase.js';
 
   let busy = $state(false);
   const token = $derived(page.url.searchParams.get('token_hash'));
@@ -17,12 +18,12 @@
         if (verified.error) throw verified.error;
         const updated = await auth.updateUser({password});
         if (updated.error) {
-          await goto('/forgot-password',{replaceState:true});
+          await goto('/forgot-password',{replace:true});
           throw updated.error;
         }
         const signedOut = await auth.signOut({scope:'local'});
         if (signedOut.error) throw signedOut.error;
-        await goto('/sign-in',{replaceState:true});
+        await goto('/sign-in',{replace:true});
       },{success:'Account ready. Sign in with your new password.',
         error:'Account setup could not finish. Request a password reset or ask your administrator for help.'});
     } finally {busy = false;}
@@ -36,6 +37,7 @@
 
 <main class="content invite-accept">
   <section class="panel card">
+    <div class="invite-brand"><Brand /></div>
     <h1>Accept your Staydesk invitation</h1>
     {#if configured && token}
       <p>Choose a password for your operator account.</p>
@@ -52,6 +54,7 @@
 
 <style>
   .invite-accept{width:min(100%,32rem);padding-top:clamp(24px,10vh,100px)}
+  .invite-brand{margin-bottom:16px}
   form{display:grid;gap:12px;margin-bottom:14px}
   a{color:var(--control-ink)}
 </style>

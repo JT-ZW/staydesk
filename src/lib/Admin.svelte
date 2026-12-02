@@ -1,7 +1,7 @@
 <script>
-  import {supabase} from '$lib/supabase.js';
-  import {runProcess} from '$lib/feedback.js';
-  import {initials} from '$lib/directory.js';
+  import {supabase} from '#lib/supabase.js';
+  import {runProcess} from '#lib/feedback.js';
+  import {initials} from '#lib/directory.js';
   export let workspaces, active, activity, onCreate, onSwitch, onChangeStatus, invitesEnabled = false;
   let search = '', status = 'All statuses', inviteWorkspace = '', inviteEmail = '', inviteError = '';
   let inviteForm;

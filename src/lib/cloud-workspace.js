@@ -31,6 +31,6 @@ export async function writeCloudWorkspace(previous,next) {
     : table().insert({id,...fields});
   const {data,error} = await query.select(columns).maybeSingle();
   if (error) throw error;
-  if (!data) throw new Error('The workspace changed. Reload before retrying.');
+  if (!data) throw Object.assign(new Error('The workspace changed. Reload before retrying.'),{code:'STALE_WORKSPACE'});
   return {...next,workspaces:{...next.workspaces,[id]:hydrate(data)}};
 }

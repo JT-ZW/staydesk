@@ -1,33 +1,35 @@
 <script>
   import { onMount, tick } from 'svelte';
-  import { database, load, saveDatabase, seed, statuses, dateKey, offset, conflict, conflictingStays, bookingAlternatives, hasPastStayChange, inventory, occupancy } from '$lib/model.js';
-  import {supabase} from '$lib/supabase.js';
-  import {readCloudWorkspace,writeCloudWorkspace} from '$lib/cloud-workspace.js';
-  import BookingGuest from '$lib/BookingGuest.svelte';
-  import BookingDate from '$lib/BookingDate.svelte';
-  import HeaderTools from '$lib/HeaderTools.svelte';
-  import Timeline from '$lib/Timeline.svelte';
-  import {notify,runProcess} from '$lib/feedback.js';
+  import { database, load, saveDatabase, seed, statuses, dateKey, offset, conflict, conflictingStays, changesBookingAllocation, bookingAlternatives, hasPastStayChange, inventory, occupancy } from '#lib/model.js';
+  import {supabase} from '#lib/supabase.js';
+  import {readCloudWorkspace,writeCloudWorkspace} from '#lib/cloud-workspace.js';
+  import Brand from '#lib/Brand.svelte';
+  import BookingGuest from '#lib/BookingGuest.svelte';
+  import BookingDate from '#lib/BookingDate.svelte';
+  import HeaderTools from '#lib/HeaderTools.svelte';
+  import Timeline from '#lib/Timeline.svelte';
+  import {notify,runProcess} from '#lib/feedback.js';
   import {goto} from '$app/navigation';
-  import {endDemoSession} from '$lib/demo-session.js';
-  import Reports from '$lib/Reports.svelte';
-  import Settings from '$lib/Settings.svelte';
-  import {workspaceSettings,bookingDefaults,documentNumber} from '$lib/settings.js';
-  import Properties from '$lib/Properties.svelte';
-  import Worklist from '$lib/Worklist.svelte';
-  import Guests from '$lib/Guests.svelte';
-  import Admin from '$lib/Admin.svelte';
-  import {initials,guestDirectory,formatGuestRevenue} from '$lib/directory.js';
-  import GuestDocument from '$lib/GuestDocument.svelte';
+  import {endDemoSession} from '#lib/demo-session.js';
+  import Reports from '#lib/Reports.svelte';
+  import Settings from '#lib/Settings.svelte';
+  import {workspaceSettings,bookingDefaults,documentNumber,documentFilename} from '#lib/settings.js';
+  import Properties from '#lib/Properties.svelte';
+  import Worklist from '#lib/Worklist.svelte';
+  import Guests from '#lib/Guests.svelte';
+  import Audit from '#lib/Audit.svelte';
+  import Admin from '#lib/Admin.svelte';
+  import {initials,guestDirectory,formatGuestRevenue} from '#lib/directory.js';
+  import GuestDocument from '#lib/GuestDocument.svelte';
 
 
   let routeData;
   export {routeData as data};
   let ready = false;
   const emptyWorkspace = {settings:{name:'Workspace',currencies:'USD'},bookings:[],guests:[],properties:[],documents:[]};
-  const navigation = [['Dashboard','◫'],['Bookings','≡'],['Calendar','▦'],['Properties','⌂'],['Guests','♙'],['Reports','▥'],['Settings','⚙'],['Admin','◇']];
+  const navigation = [['Dashboard','◫'],['Bookings','≡'],['Calendar','▦'],['Properties','⌂'],['Guests','♙'],['Reports','▥'],['Settings','⚙'],['Audit','≡'],['Admin','◇']];
   let page = 'Dashboard', editor = '', error = '', draft = {}, documentPreview = null;
-  let openDate = '';
+  let openDate = '', dismissedConflict = '';
   let newGuest = null, initialEditorState = '';
   let calendarStart = dateKey();
   let calendarScroll = 0, menuOpen = false, mainContent;
@@ -39,7 +41,7 @@
   $: spaces = inventory(data.properties);
   $: forecast = Array.from({length:7}, (_,i) => {
     const day = offset(i);
-    return {day,booked:occupancy(spaces,bookings,day)};
+    return {day,booked:occupancy(spaces,bookings,day,true)};
   });
   $: occupiedToday = forecast[0].booked;
   $: occupancyRate = spaces.length ? Math.round(100 * occupiedToday / spaces.length) : 0;
@@ -64,8 +66,11 @@
   $: stayNights = draft.start && draft.end ? Math.max(0,(Date.parse(draft.end)-Date.parse(draft.start))/86400000) : 0;
   $: selectedProperty = data.properties.find(p => p.id === draft.property);
   $: overlaps = editor === 'booking' ? conflictingStays(bookings,draft) : [];
-  $: confirmationConflict = overlaps.length > 0;
-  $: alternatives = confirmationConflict ? bookingAlternatives(bookings,draft,selectedProperty) : {spaces:[],dates:[]};
+  $: availabilityConflict = overlaps.length > 0 && changesBookingAllocation(draft,savedBooking);
+  $: alternatives = availabilityConflict ? bookingAlternatives(bookings,draft) : [];
+  $: conflictKey = availabilityConflict ? [draft.property,draft.start,draft.end].join('|') : '';
+  $: if (!conflictKey) dismissedConflict = '';
+  $: alternateProperties = availabilityConflict ? availableProperties(data.properties,bookings,draft) : [];
   $: editorDirty = Boolean(editor && editorState(draft,newGuest) !== initialEditorState);
   $: days = calendarDays(month);
 
@@ -82,6 +87,22 @@
   function persist(update) { return saveDatabase(update,routeData.demo ? undefined : writeCloudWorkspace); }
   async function mutate(key, value) {
     await persist(db => ({...db,workspaces:{...db.workspaces,[db.active]:{...workspace,data:{...data,[key]:value}}}}));
+  }
+  function availableProperties(properties, items, candidate) {
+    return properties.filter(property => property.id !== candidate.property &&
+      (property.mode !== 'Rooms' || property.rooms.length) &&
+      !conflict(items,{...candidate,property:property.id}))
+      .map(property => ({property,room:property.mode !== 'Whole unit' && property.rooms.includes(candidate.room)
+        ? candidate.room : property.mode === 'Rooms' ? property.rooms[0] : ''}));
+  }
+  function useAvailabilityAlternative(changes) {
+    draft = {...draft,...changes};
+    error = '';
+    openDate = '';
+  }
+  function dismissConflict(event) {
+    event?.preventDefault();
+    dismissedConflict = conflictKey;
   }
   function showModal(node) {
     const opener = document.activeElement;
@@ -111,7 +132,7 @@
           if (error) throw error;
         }
         database.set({active:null,workspaces:{}});
-        await goto('/sign-in',{replaceState:true});
+        await goto('/sign-in',{replace:true});
     });
   }
   function beforeUnload(event) {
@@ -149,14 +170,20 @@
     const operations = {
       booking:['Saving booking',saveBooking],
       property:['Saving property',saveProperty],
-      payment:['Recording transaction',savePayment],
+      payment:[draft.type === 'Refund' ? 'Recording refund' : 'Recording payment',savePayment],
       workspace:['Creating workspace',createWorkspace],
       guest:['Saving guest',saveGuest]
     };
     const [label,action] = operations[editor];
     error = '';
     const complete = await runProcess(label,async () => {
-      await action();
+      try {
+        await action();
+      } catch (failure) {
+        if (failure.code === '23P01') error = 'This property already has a confirmed booking for those dates.';
+        else if (failure.code === 'STALE_WORKSPACE') error = failure.message;
+        else throw failure;
+      }
       if (error) {
         notify(error,'error');
         return false;
@@ -179,7 +206,7 @@
     if (newGuest && !newGuest.name.trim()) return error = 'Enter the guest name.';
     if ((!newGuest && !data.guests.some(g => g.id === b.guest)) || !selectedProperty || !b.start || !b.end || b.end <= b.start) return error = 'Choose a guest, property, and check-out after check-in.';
     if ((!b.room && selectedProperty.mode === 'Rooms') || (b.room && (selectedProperty.mode === 'Whole unit' || !selectedProperty.rooms.includes(b.room)))) return error = 'Choose a bookable space.';
-    if (conflict(bookings,b)) return error = 'Those dates overlap a confirmed booking for this space.';
+    if (changesBookingAllocation(b,original) && conflict(bookings,b)) return error = 'This property already has a confirmed booking for those dates.';
     if (original?.payments.length && original.currency !== b.currency) return error = 'A booking with payments must keep its currency.';
     if (b.total < paid(b)) return error = 'The total must cover payments already recorded.';
     if (b.status === 'Confirmed' && paymentType !== 'None') {
@@ -208,10 +235,17 @@
     await mutate('properties',upsert(data.properties,property)); editor = ''; notify('Property saved.');
   }
   async function savePayment() {
-    const b = bookings.find(item => item.id === draft.id);
-    const amount = draft.type === 'Refund' ? -draft.amount : draft.amount;
-    if (!draft.amount || amount < -paid(b) || amount > Math.round((b.total-paid(b))*100)/100) return error = 'Enter an amount within the available balance.';
-    await mutate('bookings',upsert(bookings,{...b,payments:[...b.payments,{id:id(),amount,date:draft.date,type:draft.type}]})); editor = ''; notify('Payment recorded.');
+    const booking = bookings.find(item => item.id === draft.id);
+    const refund = draft.type === 'Refund';
+    const limit = booking && (refund ? paid(booking) : Math.round((booking.total-paid(booking))*100)/100);
+    if (!booking || !draft.date || !Number.isFinite(draft.amount) || draft.amount <= 0 || draft.amount > limit) {
+      return error = refund ? 'Enter a refund amount up to the net amount paid.' : 'Enter a payment amount up to the outstanding balance.';
+    }
+    if (!refund && booking.status === 'Cancelled') return error = 'Payments cannot be recorded on a cancelled booking.';
+    const transaction = {id:id(),amount:refund ? -draft.amount : draft.amount,date:draft.date,type:draft.type};
+    await mutate('bookings',upsert(bookings,{...booking,payments:[...booking.payments,transaction]}));
+    editor = '';
+    notify(refund ? 'Refund recorded.' : 'Payment recorded.');
   }
   async function issue(booking, payment) {
     const type = payment ? 'Receipt' : 'Quotation';
@@ -262,11 +296,11 @@
 </script>
 
 <svelte:window onbeforeunload={beforeUnload} />
-<svelte:head><title>Staydesk | Accommodation operations</title><meta name="description" content="Manage accommodation bookings, guests, and payments." /></svelte:head>
+<svelte:head><title>{documentPreview ? documentFilename(documentPreview) : 'Staydesk | Accommodation operations'}</title><meta name="description" content="Manage accommodation bookings, guests, and payments." /></svelte:head>
 
 <div class="shell">
   <aside>
-    <div class="shell-brand"><div class="brand"><span aria-hidden="true">⌂</span> Staydesk</div></div>
+    <div class="shell-brand"><Brand /></div>
     <div class="portfolio"><small>Current workspace</small><strong>{data.settings.name}</strong></div>
     <nav id="main-navigation" class:menu-open={menuOpen} aria-label="Main navigation">
       {#each navigation.filter(([name]) => name === 'Admin' ? (routeData.demo || $database.isAdmin) : ready && Boolean(workspace)) as [name,icon]}
@@ -279,7 +313,7 @@
   <main tabindex="-1" bind:this={mainContent}>
     <header class="top">
       <button class="mobile-menu" aria-expanded={menuOpen} aria-controls="mobile-navigation" onclick={() => menuOpen = !menuOpen}>{menuOpen ? 'Close menu' : 'Menu'}</button>
-      <span><strong>{page === 'Admin' ? 'Platform' : data.settings.name}</strong> <i>/</i> {page}</span>
+      <span><span class="mobile-brand"><Brand /></span><strong>{page === 'Admin' ? 'Platform' : data.settings.name}</strong> <i>/</i> {page}</span>
       <div class="top-actions">
         {#if ready && Object.values($database.workspaces).filter(tenant => tenant.enabled).length > 1}
           <label><span class="sr-only">Switch workspace</span><select value={$database.active ?? ''} onchange={event => {const key = event.currentTarget.value;runProcess('Opening workspace',() => selectWorkspace(key));}}>
@@ -308,13 +342,13 @@
       {:else if page === 'Dashboard'}
         <div class="welcome"><div><h1>Booking dashboard</h1><p>See what’s coming up across your properties.</p></div><div class="today">{new Date().toLocaleDateString('en-GB',{weekday:'long',day:'numeric',month:'long'})}</div></div>
         <div class="metrics">
-          {#each [['Upcoming arrivals',arrivals.length,'Confirmed stays','↘'],['Open enquiries',bookings.filter(b=>b.status==='Enquiry').length,'Awaiting confirmation','◌'],['Tentative bookings',bookings.filter(b=>b.status==='Tentative').length,'Dates remain available','◷'],['Properties',data.properties.length,'In your portfolio','⌂']] as [label,value,detail,icon]}
+          {#each [['Upcoming arrivals',arrivals.length,'Confirmed stays','↘'],['Open enquiries',bookings.filter(b=>b.status==='Enquiry').length,'Awaiting confirmation','◌'],['Tentative bookings',bookings.filter(b=>b.status==='Tentative').length,'Does not block availability','◷'],['Properties',data.properties.length,'In your portfolio','⌂']] as [label,value,detail,icon]}
             <article><span class="metric-icon">{icon}</span><p>{label}</p><strong>{value}</strong><small>{detail}</small></article>
           {/each}
         </div>
         <Worklist {bookings} guests={data.guests} properties={data.properties} onOpen={b => open('booking',b)} />
         <div class="dashboard-grid analytics">
-          <section class="panel"><div class="panelhead"><div><h2>Occupancy outlook</h2><p>Confirmed spaces over the next seven nights</p></div><button onclick={() => navigate('Calendar')}>Open calendar</button></div>
+          <section class="panel"><div class="panelhead"><div><h2>Occupancy outlook</h2><p>Spaces blocked by confirmed stays over the next seven nights</p></div><button onclick={() => navigate('Calendar')}>Open calendar</button></div>
             <div class="forecast">{#each forecast as {day,booked}}<div class="forecast-day">
               <strong>{booked}<small> / {spaces.length}</small></strong>
               <div class="forecast-track" aria-hidden="true"><div style:height={(spaces.length ? 100*booked/spaces.length : 0)+'%'}></div></div>
@@ -323,7 +357,7 @@
           </section>
           <section class="panel occupancy-panel"><div class="panelhead"><div><h2>Availability tonight</h2><p>{shortDate(dateKey())}</p></div></div>
             <div class="occupancy-ring" style:--occupied={occupancyRate+'%'}><div><strong>{spaces.length ? occupancyRate+'%' : '—'}</strong><small>Reserved</small></div></div>
-            <div class="occupancy-key"><span><b class="reserved-dot"></b>{occupiedToday} reserved</span><span><b></b>{spaces.length-occupiedToday} available</span></div>
+            <div class="occupancy-key"><span><b class="reserved-dot"></b>{occupiedToday} blocked</span><span><b></b>{spaces.length-occupiedToday} available</span></div>
           </section>
         </div>
       {:else if page === 'Bookings' || page === 'Calendar'}
@@ -337,7 +371,7 @@
         {#if page === 'Calendar'}
           <div class="calendar-tools"><div class="view-switch" aria-label="Calendar view">{#each ['Timeline','Month'] as view}<button aria-pressed={calendarView === view} onclick={() => calendarView = view}>{view}</button>{/each}</div><div class="legend">{#each statuses as status}<span class="badge {status}">{status}</span>{/each}</div></div>
           {#if calendarView === 'Timeline'}
-            <Timeline bind:start={calendarStart} bind:scrollLeft={calendarScroll} properties={data.properties.filter(p => !propertyFilter || p.id === propertyFilter)} bookings={filtered.filter(b => statusFilter || b.status !== 'Cancelled')} guests={data.guests} {roomFilter} onOpen={b => open('booking',b)} onCreate={values => open('booking',values)} />
+            <Timeline bind:start={calendarStart} bind:scrollLeft={calendarScroll} properties={data.properties.filter(p => !propertyFilter || p.id === propertyFilter)} availabilityBookings={bookings} bookings={filtered.filter(b => statusFilter || b.status !== 'Cancelled')} guests={data.guests} {roomFilter} onOpen={b => open('booking',b)} onCreate={values => open('booking',values)} />
           {:else}
           <section class="panel"><div class="panelhead"><h2>{month.toLocaleDateString('en-GB',{month:'long',year:'numeric'})}</h2><div class="actions"><button onclick={() => month = new Date(month.getFullYear(),month.getMonth()-1,1)}>Previous</button><button onclick={() => month = new Date()}>Today</button><button onclick={() => month = new Date(month.getFullYear(),month.getMonth()+1,1)}>Next</button></div></div>
 
@@ -347,7 +381,7 @@
           {/if}
         {:else}
           <div class="panel scroll"><table><thead><tr><th>Guest</th><th>Property / space</th><th>Stay</th><th>Status</th><th>Value / due</th><th>Actions</th></tr></thead><tbody>
-          {#each filtered as b}<tr><td><strong>{guestName(b.guest,data.guests)}</strong><small>{b.guestCount ?? 1} {(b.guestCount ?? 1) === 1 ? 'guest' : 'guests'} · {b.source}</small></td><td>{propertyName(b.property,data.properties)}<small>{b.room || 'Whole unit'}</small></td><td>{shortDate(b.start)} – {shortDate(b.end)}</td><td><span class="badge {b.status}">{b.status}</span></td><td>{money(b.total,b.currency)}<small>{money(b.total-paid(b),b.currency)} due</small></td><td><button onclick={() => open('booking',b)}>Details</button></td></tr>
+          {#each filtered as b}<tr><td><strong>{guestName(b.guest,data.guests)}</strong><small>{b.guestCount ?? 1} {(b.guestCount ?? 1) === 1 ? 'guest' : 'guests'} · {b.source}</small></td><td>{propertyName(b.property,data.properties)}<small>{b.room || 'Whole unit'}</small></td><td>{shortDate(b.start)} – {shortDate(b.end)}</td><td><span class="badge {b.status}">{b.status}</span>{#if ['Enquiry','Tentative'].includes(b.status) && conflict(bookings,b)}<small>Property unavailable</small>{/if}</td><td>{money(b.total,b.currency)}<small>{money(b.total-paid(b),b.currency)} due</small></td><td><button onclick={() => open('booking',b)}>Details</button></td></tr>
           {:else}<tr><td colspan="6">No bookings match these filters.</td></tr>{/each}</tbody></table></div>
         {/if}
       {:else if page === 'Properties'}
@@ -358,6 +392,8 @@
         <Guests guests={data.guests} {bookings} onAdd={() => open('guest')} onEdit={guest => open('guest',guest)} onBook={guest => open('booking',{guest})} />
       {:else if page === 'Reports'}
         <Reports {bookings} properties={data.properties} defaultCurrency={data.settings.currencies.split(',')[0]} />
+      {:else if page === 'Audit'}
+        {#key $database.active}<Audit workspaceId={$database.active} workspaceName={data.settings.name} demo={routeData.demo} />{/key}
       {:else if page === 'Settings'}
         <Settings settings={data.settings} documents={data.documents} onSave={settings => runProcess('Saving settings',() => mutate('settings',settings),{success:'Settings saved.'})} onPreview={doc => documentPreview = doc} />
       {:else}
@@ -369,7 +405,7 @@
 </div>
 {#if editor}
   <dialog class="dialog" class:booking-modal={editor === 'booking'} use:showModal oncancel={closeEditor} aria-labelledby="editor-title">
-    <div class="dialog-head"><h2 id="editor-title">{editor === 'booking' ? (savedBooking ? 'Edit booking' : 'New booking') : editor === 'payment' ? 'Record transaction' : editor === 'workspace' ? 'Create workspace' : editor === 'guest' ? 'Guest details' : 'Property details'}</h2><button onclick={() => closeEditor()} aria-label="Close">×</button></div>
+    <div class="dialog-head"><h2 id="editor-title">{editor === 'booking' ? (savedBooking ? 'Edit booking' : 'New booking') : editor === 'payment' ? (draft.type === 'Refund' ? 'Record refund' : 'Record payment') : editor === 'workspace' ? 'Create workspace' : editor === 'guest' ? 'Guest details' : 'Property details'}</h2><button onclick={() => closeEditor()} aria-label="Close">×</button></div>
     {#if error}<p class="error" role="alert">{error}</p>{/if}
     <form class:booking-form={editor === 'booking'} class:compact-editor={editor !== 'booking'} onsubmit={submitEditor}>
       {#if editor === 'booking'}
@@ -411,20 +447,20 @@
               <label>Booking total<input type="number" min="0" step="0.01" required bind:value={draft.total}></label>
               <label>Currency<select disabled={Boolean(savedBooking?.payments.length)} bind:value={draft.currency}>{#each new Set([...data.settings.currencies.split(','),draft.currency]) as code}<option>{code}</option>{/each}</select></label>
             </div>
-            <p class="booking-hint">{draft.status === 'Confirmed' ? 'Confirmed stays reserve the selected space.' : 'This status leaves the dates available.'}</p>
+            <p class="booking-hint">{draft.status === 'Confirmed' ? 'A confirmed stay blocks the entire property.' : 'This status does not block the property.'}</p>
             {#if savedBooking && ['Enquiry','Tentative'].includes(draft.status)}
               <details class="booking-extra"><summary class="disclosure-trigger">Follow-up{#if draft.followup} · {shortDate(draft.followup)}{/if}</summary>
                 <label>Follow-up date<input type="date" bind:value={draft.followup}></label>
               </details>
             {/if}
           </section>
-        {#if confirmationConflict}<section class="conflict-panel" aria-label="Availability conflict">
-          <h3 role="status">This space is already reserved</h3>
-          <ul>{#each overlaps as booking}<li><strong>{guestName(booking.guest,data.guests)}</strong> · {booking.room || 'Whole unit'} · {shortDate(booking.start)}–{shortDate(booking.end)}</li>{/each}</ul>
-          {#if alternatives.spaces.length}<p>Available for the same dates</p><div class="actions">{#each alternatives.spaces as room}<button type="button" onclick={() => {draft.room = room;error = '';}}>{room || 'Whole unit'}</button>{/each}</div>{/if}
-          {#if alternatives.dates.length}<p>Nearby dates for the same space</p><div class="actions">{#each alternatives.dates as {start,end}}<button type="button" onclick={() => {draft = {...draft,start,end};error = '';}}>{shortDate(start)}–{shortDate(end)}</button>{/each}</div>{/if}
-          {#if !alternatives.spaces.length && !alternatives.dates.length}<p>Try another property or adjust the dates or stay length.</p>{/if}
-        </section>{/if}
+        {#if availabilityConflict}
+          <section class="conflict-panel" aria-label="Availability conflict">
+            <h3>This property has a confirmed booking</h3>
+            <p>Choose different dates or another property to save this booking.</p>
+            <button type="button" onclick={() => dismissedConflict = ''}>View available options</button>
+          </section>
+        {/if}
         {#if draft.status === 'Confirmed'}
           <fieldset><legend>Payment at confirmation</legend><div class="fields">
             <label>Payment<select bind:value={draft.paymentType}><option value="None">No payment yet</option><option>Deposit</option><option>Full payment</option></select></label>
@@ -440,14 +476,19 @@
             <div class="follow"><span>{shortDate(p.date)} · {p.type} · {money(p.amount,saved.currency)}</span>{#if p.amount > 0}<button type="button" onclick={() => {if (closeEditor()) runProcess('Preparing receipt',() => issue(saved,p),{success:'Receipt ready.'});}}>Receipt</button>{/if}</div>
             {/each}
             <div class="actions"><button type="button" onclick={() => {if (closeEditor()) runProcess('Preparing quotation',() => issue(saved),{success:'Quotation ready.'});}}>Generate quotation</button>
-            {#if saved.status === 'Confirmed' || saved.payments.length}<button type="button" onclick={() => open('payment',{id:saved.id,type:saved.status === 'Cancelled' ? 'Refund' : 'Payment',date:dateKey(),amount:0,cancelled:saved.status === 'Cancelled'})}>Add transaction</button>{/if}</div>
+              {#if saved.status !== 'Cancelled' && (saved.status === 'Confirmed' || saved.payments.length)}
+                <button type="button" onclick={() => open('payment',{id:saved.id,type:'Payment',date:dateKey()})}>Record payment</button>
+              {/if}
+              <button type="button" disabled={paid(saved) <= 0} onclick={() => open('payment',{id:saved.id,type:'Refund',date:dateKey()})}>Record refund</button>
+            </div>
           </details>
         {/each}
         </div>
         </div>
       {:else if editor === 'payment'}
-        <label>Transaction type<select bind:value={draft.type}>{#if !draft.cancelled}<option>Payment</option>{/if}<option>Refund</option></select></label>
-        <label>Amount<input type="number" step="0.01" min="0.01" required bind:value={draft.amount}></label>
+        {@const booking = bookings.find(item => item.id === draft.id)}
+        {#if draft.type === 'Refund' && booking}<p>Refundable amount: <strong>{money(paid(booking),booking.currency)}</strong></p>{/if}
+        <label>{draft.type === 'Refund' ? 'Refund amount' : 'Payment amount'}<input type="number" step="0.01" min="0.01" max={draft.type === 'Refund' && booking ? paid(booking) : undefined} required bind:value={draft.amount}></label>
         <label>Date<input type="date" required bind:value={draft.date}></label>
       {:else}
         <label>{editor === 'workspace' ? 'Workspace name' : 'Name'}<input required maxlength="100" bind:value={draft.name}></label>
@@ -481,8 +522,32 @@
           {/if}
         {/if}
       {/if}
-      <div class="dialog-actions"><button type="button" class="secondary-action" onclick={() => closeEditor()}>Cancel</button><button class="primary save-action" disabled={confirmationConflict || (editor === 'booking' && !data.properties.length)}>{editor === 'booking' ? (savedBooking ? 'Save changes' : 'Create booking') : 'Save '+(editor === 'payment' ? 'transaction' : editor)}</button></div>
+      <div class="dialog-actions"><button type="button" class="secondary-action" onclick={() => closeEditor()}>Cancel</button><button class="primary save-action" disabled={availabilityConflict || (editor === 'booking' && !data.properties.length)}>{editor === 'booking' ? (savedBooking ? 'Save changes' : 'Create booking') : editor === 'payment' ? (draft.type === 'Refund' ? 'Record refund' : 'Record payment') : 'Save '+editor}</button></div>
     </form>
+  </dialog>
+{/if}
+
+{#if conflictKey && dismissedConflict !== conflictKey}
+  <dialog class="dialog availability-dialog" use:showModal oncancel={dismissConflict} aria-labelledby="availability-title" aria-describedby="availability-description">
+    <div class="dialog-head"><h2 id="availability-title">Booking conflict</h2><button type="button" onclick={() => dismissConflict()} aria-label="Close warning">×</button></div>
+    <p id="availability-description"><strong>{propertyName(draft.property,data.properties)}</strong> is unavailable for {shortDate(draft.start)}–{shortDate(draft.end)}. A confirmed stay blocks every room in the property.</p>
+    <ul class="availability-stays">
+      {#each overlaps as booking (booking.id)}
+        <li>{booking.room || 'Whole unit'} · {shortDate(booking.start)}–{shortDate(booking.end)}</li>
+      {/each}
+    </ul>
+    {#if alternatives.length}
+      <h3>Nearby dates at this property</h3>
+      <div class="actions">{#each alternatives as {start,end}}<button type="button" onclick={() => useAvailabilityAlternative({start,end})}>{shortDate(start)}–{shortDate(end)}</button>{/each}</div>
+    {/if}
+    {#if alternateProperties.length}
+      <h3>Other properties on the same dates</h3>
+      <div class="actions">{#each alternateProperties as {property,room} (property.id)}
+        <button type="button" onclick={() => useAvailabilityAlternative({property:property.id,room})}>{property.name} · {room || 'Whole unit'}</button>
+      {/each}</div>
+    {/if}
+    {#if !alternatives.length && !alternateProperties.length}<p>Try changing the dates or stay length.</p>{/if}
+    <div class="dialog-actions"><button type="button" class="primary" onclick={() => dismissConflict()}>Keep editing</button></div>
   </dialog>
 {/if}
 

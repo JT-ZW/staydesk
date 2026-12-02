@@ -456,3 +456,16 @@ details[open]>.disclosure-trigger,details>.disclosure-trigger:hover{background:v
   #mobile-navigation button{min-height:44px;color:var(--control-ink)}
   #mobile-navigation button.active{background:var(--control-fill);color:var(--control-ink)}
 }
+
+.mobile-brand{display:none}
+.availability-dialog{max-width:540px}
+.availability-dialog h3{margin:14px 0 6px}
+.availability-dialog .actions{align-items:stretch}
+.availability-dialog .actions button{text-align:left}
+.availability-stays{margin:10px 0;padding-inline-start:22px;color:var(--muted)}
+.conflict-panel button{justify-self:start}
+@media(max-width:680px){
+  .mobile-brand{display:block;--brand-width:106px;margin-bottom:3px}
+  .availability-dialog{max-height:calc(100dvh - 24px)}
+  .availability-dialog button{min-height:44px}
+}

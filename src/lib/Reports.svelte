@@ -1,6 +1,6 @@
 <script>
-  import {dateKey,offset} from '$lib/model.js';
-  import {reportData} from '$lib/reports.js';
+  import {dateKey,offset} from '#lib/model.js';
+  import {reportData} from '#lib/reports.js';
 
   export let bookings, properties, defaultCurrency;
   let from = dateKey().slice(0,7)+'-01', to = offset(31);

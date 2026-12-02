@@ -1,6 +1,6 @@
-﻿<script>
-  import {dateKey,offset,inventory,occupancy} from '$lib/model.js';
-  import {reportData} from '$lib/reports.js';
+<script>
+  import {dateKey,offset,inventory,occupancy} from '#lib/model.js';
+  import {reportData} from '#lib/reports.js';
   export let properties, bookings, defaultCurrency, onAdd, onEdit, onCalendar;
   let view = 'Portfolio', from = dateKey().slice(0,7)+'-01', to = offset(31), currency = defaultCurrency;
   const money = (cents,code) => new Intl.NumberFormat('en-US',{style:'currency',currency:code}).format(cents/100);
@@ -16,11 +16,11 @@
   <div class="card-grid property-grid">
     {#each properties as property}
       {@const spaces = inventory([property])}
-      {@const reserved = occupancy(spaces,bookings,dateKey())}
+      {@const reserved = occupancy(spaces,bookings,dateKey(),true)}
       <article class="panel portfolio-card">
         <header><div><h2>{property.name}</h2><p>{property.mode === 'Both' ? 'Whole unit and rooms' : property.mode}</p></div><span class:full={reserved === spaces.length}>{spaces.length-reserved} open tonight</span></header>
         <ul class="property-spaces">
-          {#each spaces as space}<li><span>{space.room || 'Whole unit'}</span><span class:reserved={occupancy([space],bookings,dateKey())}>{occupancy([space],bookings,dateKey()) ? 'Reserved' : 'Available'}</span></li>{/each}
+          {#each spaces as space}<li><span>{space.room || 'Whole unit'}</span><span class:reserved={reserved > 0}>{occupancy([space],bookings,dateKey()) ? 'Reserved' : reserved ? 'Blocked' : 'Available'}</span></li>{/each}
         </ul>
         <footer class="actions"><button onclick={() => onCalendar(property.id)}>View calendar</button><button onclick={() => onEdit(property)}>Edit property</button></footer>
       </article>

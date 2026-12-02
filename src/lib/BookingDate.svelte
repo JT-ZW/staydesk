@@ -1,6 +1,6 @@
 <script>
   import {tick} from 'svelte';
-  import {dateKey,offset} from '$lib/model.js';
+  import {dateKey,offset} from '#lib/model.js';
   let {value, minimum, label, hint, expanded, onToggle, onSelect} = $props();
   let month = $state('');
   let trigger = $state();

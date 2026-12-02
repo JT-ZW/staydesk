@@ -1,5 +1,5 @@
-﻿<script>
-  import {dateKey} from '$lib/model.js';
+<script>
+  import {dateKey} from '#lib/model.js';
   export let bookings, guests, properties, onOpen;
   const today = dateKey();
   let selected = 'Arrivals';

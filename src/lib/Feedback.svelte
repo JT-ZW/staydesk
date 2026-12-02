@@ -1,5 +1,5 @@
-﻿<script>
-  import {dismiss,notifications,progress} from '$lib/feedback.js';
+<script>
+  import {dismiss,notifications,progress} from '#lib/feedback.js';
   function openProgress(node) {
     node.showModal();
     return {destroy:() => node.close()};

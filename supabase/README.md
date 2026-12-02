@@ -41,3 +41,19 @@ Use **Admin → Invite an operator**. An existing account is assigned without se
 After applying all migrations, go to **Admin → Operator access**, select a workspace, enter the existing account's Auth email, and choose **Assign existing account**. This action calls a database function directly and requires neither SMTP nor the invitation Edge Function. The account owner can sign in with their current credentials after allocation.
 
 **Send invitation** is for a new account and requires the deployed Edge Function and working Supabase Auth email delivery. Configure custom SMTP for recipients outside the Supabase project team. If the invite endpoint reports HTTP 404, confirm that `invite-operator` was deployed to the same project referenced by the app's environment.
+
+### Workspace audit log
+
+Apply the workspace audit migration to enable **Audit** in connected workspaces. PostgreSQL records changes made after the migration is installed. Actions include payments, refunds, booking and guest edits, and operator assignments. Events include the authenticated user when available. Server or SQL Editor changes without a user session appear as System.
+
+### Property availability
+
+Apply the property availability migration to enforce one confirmed stay per property at a time. A confirmed stay blocks new or rescheduled bookings for every room and the whole unit. Existing overlapping enquiries or tentative bookings can be cancelled or moved. The migration preserves existing records.
+
+## Vercel preview and production
+
+- Import the Staydesk GitHub repository using the **SvelteKit** preset and Node.js **22.x**. Keep the default output directory. The static adapter automatically generates `.vercel/output` with extensionless routes and the sign-in redirect.
+- Set `PUBLIC_SUPABASE_URL` and `PUBLIC_SUPABASE_PUBLISHABLE_KEY` for the intended Preview and Production environments before building. Use a staging Supabase project for preview when available. Keep service credentials in Supabase Edge Function secrets.
+- Apply the pending SQL migrations, then configure password-reset and invite redirects for the deployed origin. The invitation function and its email template are configured separately from the Vercel app.
+- Run `npm ci`, `npm test`, `npm run build`, and `npm audit` before promotion.
+- In a Vercel preview, sign in as both a platform admin and an operator in separate browser sessions. Verify workspace assignment and isolation, then create a property and guest, record and confirm a booking, and try an overlapping booking from the other session. Record a payment and refund, reload to verify persistence, check the audit trail, and save both document types as PDF. Test password recovery and send an invitation to an authorized test mailbox when the invite function and SMTP are configured. Repeat the booking editor and navigation checks at phone and desktop widths.

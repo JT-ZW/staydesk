@@ -1,10 +1,7 @@
-import * as publicEnv from '$env/static/public';
-const env = {...publicEnv};
+import {PUBLIC_SUPABASE_URL as url,PUBLIC_SUPABASE_PUBLISHABLE_KEY as key} from '$app/env/public';
 import {createClient} from '@supabase/supabase-js';
-import {browser} from '$app/environment';
+import {browser} from '$app/env';
 
-const url = env.PUBLIC_SUPABASE_URL;
-const key = env.PUBLIC_SUPABASE_PUBLISHABLE_KEY;
 export const configured = Boolean(url && key);
 let client;
 

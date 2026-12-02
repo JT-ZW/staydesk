@@ -1,5 +1,5 @@
-﻿<script>
-  import {initials} from '$lib/directory.js';
+<script>
+  import {initials} from '#lib/directory.js';
   export let doc;
   export let compact = false;
   export let printable = false;
