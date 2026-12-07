@@ -241,7 +241,13 @@ nav button.active{box-shadow:inset 3px 0 #654bd3}
 .notification-popover header{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:12px;border-bottom:1px solid var(--line)}
 .notification-popover header button{font-size:.8rem;padding:6px 8px}
 .notification-popover ul{list-style:none;margin:0;padding:0;max-height:min(55dvh,380px);overflow:auto}
-.notification-popover li{display:flex;align-items:flex-start;gap:9px;border-bottom:1px solid var(--line);padding:10px 12px;overflow-wrap:anywhere}
+.notification-popover li{border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+.notification-row,.notification-link{display:flex;align-items:flex-start;gap:9px;padding:10px 12px}
+.notification-popover .notification-link{width:100%;border:0;border-radius:0;justify-content:flex-start;background:transparent;color:inherit;text-align:left;font-size:inherit;font-weight:inherit}
+.notification-popover .notification-link:hover{background:var(--raised,#ede5f3)}
+.notification-link:focus-visible{outline-offset:-3px}
+.notification-arrow{margin-inline-start:auto;color:var(--accent-text,#643e70)}
+.notification-popover time{display:block}
 .notification-popover li:last-child{border-bottom:0}
 .notification-popover li.unread{background:#f5f1ff}
 .notification-popover li p{color:inherit}
@@ -266,7 +272,7 @@ nav button.active{box-shadow:inset 3px 0 #654bd3}
 [data-theme=dark] :is(nav button.active,nav button:hover,.view-switch button[aria-pressed=true],.theme-popover button[aria-pressed=true],.notification-popover li.unread){background:var(--soft);color:var(--accent-text)}
 [data-theme=dark] :is(label,.report-filter,.worklist-tabs span,.toast p){color:#eeeaf9}
 [data-theme=dark] :is(th,.calendar>strong,.outside,.portfolio,.booking-body fieldset,.timeline .current-day,.timeline-cell:hover,.forecast-track,.dateblock,.today,.portfolio-card header,.property-emblem,.directory-stats .card:first-child,.reports .report-summary article,.auth-note,.auth-card input:disabled){background:var(--raised);color:inherit}
-[data-theme=dark] :is(.auth-link,.auth-demo,.directory-contact a,.booking-section-head .quiet,.report-side .rate,.timeline-cell){color:var(--accent-text)}
+[data-theme=dark] :is(.auth-link,.directory-contact a,.booking-section-head .quiet,.report-side .rate,.timeline-cell){color:var(--accent-text)}
 [data-theme=dark] :is(.follow,.arrival,.period-bars){border-color:var(--line)}
 [data-theme=dark] .period-bars{background:repeating-linear-gradient(to top,transparent 0 calc(25% - 1px),var(--line) calc(25% - 1px) 25%)}
 [data-theme=dark] :is(.conflict-panel,.error){background:#442536;color:#ffd5df;border-color:#704557}
@@ -446,15 +452,25 @@ details[open]>.disclosure-trigger,details>.disclosure-trigger:hover{background:v
 }
 @media(max-width:680px){
   .shell>aside{display:none}
-  .top{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px;padding:8px 12px}
-  .top>.mobile-menu{justify-self:start}
-  .top>span{grid-column:2;grid-row:1;justify-self:start}
-  .top-actions{grid-column:1/-1;justify-self:end;max-width:100%;min-width:0}
-  .top-actions>label{min-width:0}
-  .top-actions .header-tools{flex-shrink:0}
+  .top{display:grid;grid-template-columns:44px minmax(0,1fr) auto;gap:8px;padding:8px 12px}
+  .top>.mobile-menu{grid-area:1 / 1;width:44px;height:44px}
+  .top>.mobile-brand{grid-area:1 / 2;min-width:0;margin:0}
+  .workspace-context{display:flex;align-items:center;grid-area:2 / 1 / 3 / -1;min-width:0}
+  .workspace-context strong{min-width:0;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+  .workspace-context>span{flex-shrink:0}
+  .top-actions{display:contents}
+  .top-actions>label{grid-column:1/-1;min-width:0}
+  .top-actions>label select{width:100%;max-width:100%}
+  .top-actions .header-tools{grid-area:1 / 3;gap:4px}
+  .top-actions .notification-popover{right:12px}
+  .top:has(.header-booking) .workspace-context{grid-column-end:3}
+  .header-booking{grid-area:2 / 3;justify-self:end;min-height:44px;padding-inline:9px;white-space:nowrap}
   #mobile-navigation:not([hidden]){display:grid;grid-column:1/-1;grid-template-columns:repeat(2,minmax(0,1fr));overflow:visible}
   #mobile-navigation button{min-height:44px;color:var(--control-ink)}
   #mobile-navigation button.active{background:var(--control-fill);color:var(--control-ink)}
+  .calendar-filters{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:end}
+  .calendar-filters input,.calendar-filters select,.calendar-filters>button{width:100%;min-height:44px}
+  .calendar-filters>button{grid-column:2}
 }
 
 .mobile-brand{display:none}
@@ -469,3 +485,37 @@ details[open]>.disclosure-trigger,details>.disclosure-trigger:hover{background:v
   .availability-dialog{max-height:calc(100dvh - 24px)}
   .availability-dialog button{min-height:44px}
 }
+
+.booking-updated{background:#f2e7f3;color:#65346d;margin-block:2px}
+.delete-booking{margin-inline-end:auto;background:#fff4f3;color:#8a3039;border-color:#c28389}
+.delete-booking:hover{background:#f9e1e1;color:#782630}
+[data-theme=dark] .booking-updated{background:#45304d;color:#f2cafa}
+[data-theme=dark] .delete-booking{background:#40232b;color:#ffbfc5;border-color:#a66b75}
+[data-theme=dark] .delete-booking:hover{background:#57303b}
+
+.worklist-actions{justify-content:flex-end}
+.arrival-review>p{margin-bottom:12px}
+.arrival-review-row{display:grid;gap:12px;padding:14px 0;border-top:1px solid var(--line)}
+.arrival-review-row input{width:fit-content;max-width:100%}
+@media(max-width:520px){
+  .worklist-row{grid-template-columns:minmax(0,1fr) auto}
+  .worklist-detail{grid-column:2;grid-row:1}
+  .worklist-actions{grid-column:1/-1;justify-content:flex-start}
+  .worklist-actions button{min-height:44px}
+}
+
+.arrival-payment{min-inline-size:0;margin:0;padding:12px;border:1px solid var(--line);border-radius:8px}
+.arrival-payment legend{padding-inline:5px;font-weight:600}
+.arrival-payment-summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,135px),1fr));gap:8px;margin:10px 0}
+.arrival-payment-summary dt{font-size:.85rem;color:var(--muted)}
+.arrival-payment-summary dd{margin:2px 0 0;font-weight:650}
+.arrival-payment .fields input{width:100%}
+
+.calendar-layout{container-type:inline-size;min-width:0}
+.calendar-timeline{display:none}
+@container (min-width: 812px){
+  .calendar-timeline{display:block}
+  .compact-week{display:none}
+}
+.toolbar label{min-width:0;max-width:100%}
+.toolbar select,.toolbar input{max-width:100%}

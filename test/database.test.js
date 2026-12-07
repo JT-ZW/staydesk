@@ -5,8 +5,10 @@ import {PGlite} from '@electric-sql/pglite';
 
 const id = value => '00000000-0000-0000-0000-'+String(value).padStart(12,'0');
 const admin=id(1), operator=id(2), outsider=id(3), workspace=id(10), other=id(11);
-const snapshot = bookings => ({settings:{},properties:[],guests:[],bookings,documents:[]});
-const confirmed = {id:'first',property:'p1',room:'A',start:'2026-12-03',end:'2026-12-05',status:'Confirmed',payments:[{id:'payment',amount:100}]};
+const snapshot = bookings => ({settings:{},properties:[
+  {id:'p1',mode:'Both',rooms:['A','B']},{id:'p2',mode:'Both',rooms:['A']}
+],guests:[],bookings,documents:[]});
+const confirmed = {id:'first',property:'p1',room:'A',start:'2026-12-03',end:'2026-12-05',status:'Confirmed',total:100,payments:[{id:'payment',amount:100}]};
 
 test('all Supabase migrations enforce operator isolation, optimistic writes, availability, refunds and audit', async () => {
   const db = new PGlite();
@@ -44,18 +46,68 @@ test('all Supabase migrations enforce operator isolation, optimistic writes, ava
     const save = (bookings,revision) => db.query('update public.staydesk_workspaces set data=$1 where id=$2 and revision=$3 returning revision',[snapshot(bookings),workspace,revision]);
     assert.equal((await save([confirmed],0)).rows[0].revision,1);
     assert.equal((await save([confirmed],0)).rows.length,0);
+    await assert.rejects(save([{...confirmed,room:'Unknown room'}],1),/Choose a bookable space/);
+    await assert.rejects(save([{...confirmed,total:99}],1),/cover payments/);
+    await assert.rejects(save([{...confirmed,checkIn:{arrivedOn:confirmed.start},
+      payments:[...confirmed.payments,{id:'extra',amount:1}]}],1),/cover payments/);
+    const persisted = (await db.query('select revision,data from public.staydesk_workspaces where id=$1',[workspace])).rows[0];
+    assert.equal(persisted.revision,1);
+    assert.deepEqual(persisted.data.bookings,[confirmed]);
     for (const status of ['Confirmed','Tentative','Enquiry']) {
-      await assert.rejects(save([confirmed,{...confirmed,id:'overlap',room:'B',status,payments:[]}],1),/already has a confirmed booking/);
+      await assert.rejects(save([confirmed,{...confirmed,id:'overlap',status,payments:[]}],1),{code:'23P01'});
     }
+    const whole = {...confirmed,id:'whole',room:'',payments:[]};
+    const nextStay = {...confirmed,id:'next',start:confirmed.end,end:'2026-12-06',payments:[]};
+    const insert = bookings => db.query('insert into public.staydesk_workspaces(id,data) values ($1,$2)',[id(12),snapshot(bookings)]);
+    await assert.rejects(save([confirmed,whole],1),{code:'23P01'});
+    await assert.rejects(save([confirmed,confirmed],1),{code:'23514'});
+    await assert.rejects(save([confirmed,{...whole,id:'orphan',property:'missing'}],1),{code:'23514'});
+    await as(admin);
+    await assert.rejects(insert([whole,confirmed]),{code:'23P01'});
+    await assert.rejects(insert([whole,{...confirmed,room:'B'}]),{code:'23P01'});
+    const tentative = {...confirmed,id:'tentative',status:'Tentative',payments:[]};
+    await insert([whole,nextStay,{...confirmed,property:'p2'}, {...tentative,start:nextStay.end,end:'2026-12-08'}]);
+    await assert.rejects(
+      db.query('update public.staydesk_workspaces set data=$1 where id=$2',
+        [snapshot([whole,{...nextStay,start:'2026-12-04'},{...confirmed,property:'p2'}]),id(12)]),
+      {code:'23P01'}
+    );
+    const updateSecond = bookings => db.query('update public.staydesk_workspaces set data=$1 where id=$2',[snapshot(bookings),id(12)]);
+    await updateSecond([{...whole,status:'Cancelled'},tentative,{...tentative,id:'other-enquiry',status:'Enquiry'}]);
+    await updateSecond([whole,tentative]);
+    await assert.rejects(updateSecond([whole,{...tentative,status:'Confirmed'}]),{code:'23P01'});
+    await updateSecond([{...whole,status:'Cancelled'},{...tentative,status:'Confirmed'}]);
+    const roomB = {...confirmed,id:'room-b',room:'B',payments:[]};
+    await updateSecond([confirmed,{...roomB,status:'Tentative'}]);
+    await updateSecond([confirmed,roomB]);
+    await assert.rejects(updateSecond([confirmed,{...roomB,room:'A'}]),{code:'23P01'});
+    await assert.rejects(updateSecond([confirmed,{...roomB,room:''}]),{code:'23P01'});
+    await updateSecond([confirmed,roomB,{...whole,start:confirmed.end,end:'2026-12-06'}]);
+    await as(operator);
     const refunded = {...confirmed,payments:[...confirmed.payments,{id:'refund',amount:-40}]};
     await save([refunded],1);
     await assert.rejects(save([{...refunded,payments:[...refunded.payments,{id:'too-much',amount:-61}]}],2),/Refunds cannot exceed/);
     const audit = (await db.query('select action,actor_email from public.staydesk_audit order by id desc limit 1')).rows[0];
     assert.deepEqual(audit,{action:'Refund recorded',actor_email:'operator@example.test'});
+    const bookingRows = async () => (await db.query('select id,updated_at from public.staydesk_bookings')).rows;
+    assert.deepEqual(await bookingRows(),[{id:'first',updated_at:null}]);
+    const edited = {...refunded,total:120};
+    await save([edited],2);
+    const [updated] = await bookingRows();
+    assert.ok(Number.isFinite(Date.parse(updated.updated_at)));
+    await save([edited],3);
+    assert.deepEqual(await bookingRows(),[updated]);
+    assert.equal((await db.query("select has_table_privilege('public.staydesk_bookings','DELETE') as allowed")).rows[0].allowed,false);
+    await save([],4);
+    assert.deepEqual(await bookingRows(),[]);
+    assert.deepEqual((await db.query('select action,subject_id from public.staydesk_audit order by id desc limit 1')).rows,
+      [{action:'Booking removed',subject_id:'first'}]);
+    await save([{...confirmed,id:'replacement',room:''}],5);
     await assert.rejects(db.query('delete from public.staydesk_audit'),/permission denied/);
     await as(outsider);
     assert.equal((await db.query('select id from public.staydesk_workspaces')).rows.length,0);
     assert.equal((await db.query('select id from public.staydesk_audit')).rows.length,0);
+    assert.deepEqual(await bookingRows(),[]);
     await as(admin);
     await db.query('update public.staydesk_workspaces set enabled=false where id=$1',[workspace]);
     await as(operator);

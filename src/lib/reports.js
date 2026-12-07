@@ -1,4 +1,4 @@
-import {inventory} from './model.js';
+import {inventory,spacesOverlap} from './model.js';
 
 const dayLength = 86400000;
 const key = time => new Date(time).toISOString().slice(0,10);
@@ -49,7 +49,7 @@ export function reportData(bookings,properties,from,to) {
   const end = time(to)+dayLength;
   let reserved = 0;
   for (const space of spaces) {
-    const stays = confirmed.filter(b => b.property === space.property && (!b.room || b.room === space.room))
+    const stays = confirmed.filter(b => b.property === space.property && spacesOverlap(b.room,space.room))
       .map(b => [Math.max(time(from),time(b.start)),Math.min(end,time(b.end))])
       .filter(([start,finish]) => finish > start).sort((a,b) => a[0]-b[0]);
     let previous = time(from);

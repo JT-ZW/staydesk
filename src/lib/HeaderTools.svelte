@@ -1,6 +1,6 @@
 <script>
   import {onMount} from 'svelte';
-  import {history,markAllRead,restoreHistory} from '#lib/feedback.js';
+  import {history,markAllRead,notificationDestination,openNotification,restoreHistory} from '#lib/feedback.js';
   export let showNotifications = false, profile = null, onSignOut = undefined;
 
   let open = '', controls, bellButton, themeButton, profileButton, mode = 'system', systemDark = false, media;
@@ -52,7 +52,25 @@
       <section id="notification-history" class="panel header-popover notification-popover" aria-label="Recent notifications" hidden={open !== 'notifications'}>
         <header><h2>Notifications</h2>{#if unread}<button onclick={markAllRead}>Mark all read</button>{/if}</header>
         {#if $history.length}
-          <ul>{#each $history as item (item.id)}<li class:unread={!item.read}><span class="notification-symbol" class:failure={item.kind === 'error'} aria-hidden="true">{item.kind === 'error' ? '!' : '✓'}</span><div><p>{item.message}{#if !item.read}<span class="sr-only"> Unread</span>{/if}</p><time datetime={item.at}>{time(item.at)}</time></div></li>{/each}</ul>
+          <ul>
+            {#each $history as item (item.id)}
+              {@const destination = notificationDestination(item)}
+              {#snippet content()}
+                <span class="notification-symbol" class:failure={item.kind === 'error'} aria-hidden="true">{item.kind === 'error' ? '!' : '✓'}</span>
+                <span><span>{item.message}</span>{#if !item.read}<span class="sr-only"> Unread</span>{/if}
+                  <time datetime={item.at}>{time(item.at)}</time></span>
+              {/snippet}
+              <li class:unread={!item.read}>
+                {#if destination}
+                  <button type="button" class="notification-link" onclick={() => {if (openNotification(item)) open = '';}}>
+                    {@render content()}<span class="sr-only"> Open {destination}</span><span class="notification-arrow" aria-hidden="true">&rarr;</span>
+                  </button>
+                {:else}
+                  <div class="notification-row">{@render content()}</div>
+                {/if}
+              </li>
+            {/each}
+          </ul>
         {:else}<p class="empty">No recent notifications.</p>{/if}
       </section>
     </div>
@@ -79,7 +97,7 @@
       <section id="account-profile" class="panel header-popover account-popover" aria-label="Account profile" hidden={open !== 'profile'}>
         <div><h2>{profile.name || 'Your account'}</h2>{#if profile.email}<p>{profile.email}</p>{/if}</div>
         <dl><div><dt>Role</dt><dd>{profile.role}</dd></div><div><dt>Workspace</dt><dd>{profile.workspace}</dd></div></dl>
-        <button type="button" onclick={() => {open = ''; profileButton?.focus(); onSignOut?.();}}>{profile.demo ? 'Exit demo' : 'Log out'}</button>
+        <button type="button" onclick={() => {open = ''; profileButton?.focus(); onSignOut?.();}}>Log out</button>
       </section>
     </div>
   {/if}

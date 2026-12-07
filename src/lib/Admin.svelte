@@ -56,7 +56,7 @@
       }
       inviteEmail = '';
       inviteResult = data.message;
-    },{success:() => inviteResult});
+    },{success:() => inviteResult,destination:'Admin'});
   }
   $: tenants = Object.entries(workspaces);
   $: enabled = tenants.filter(([,tenant]) => tenant.enabled).length;

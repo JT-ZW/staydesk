@@ -13,14 +13,57 @@ export function offset(days, from = new Date()) {
 export function conflict(bookings, candidate) {
   return conflictingStays(bookings,candidate).length > 0;
 }
+export function spacesOverlap(firstRoom, secondRoom) {
+  return !firstRoom || !secondRoom || firstRoom === secondRoom;
+}
 export function conflictingStays(bookings, candidate) {
   if (candidate.status === 'Cancelled' || !candidate.start || !candidate.end || candidate.end <= candidate.start) return [];
   return bookings.filter(b => b.id !== candidate.id && b.status === 'Confirmed' &&
-    b.property === candidate.property &&
+    b.property === candidate.property && spacesOverlap(b.room,candidate.room) &&
     b.start < candidate.end && candidate.start < b.end);
 }
 export function changesBookingAllocation(candidate, original) {
   return !original || ['property','room','start','end','status'].some(key => (candidate[key] ?? '') !== (original[key] ?? ''));
+}
+
+export function canCheckIn(booking, today = dateKey()) {
+  return booking.status === 'Confirmed' && !booking.checkIn && booking.start <= today;
+}
+
+export function resolveArrival(booking, arrivedOn, today, actor, recordedAt = new Date().toISOString()) {
+  if (!canCheckIn(booking,today)) throw new Error('This booking no longer needs an arrival decision.');
+  if (arrivedOn === null) {
+    if (booking.start >= today) throw new Error('A no-show can only be recorded after the expected arrival date.');
+    return {...booking,status:'Cancelled',cancellationReason:'No-show',noShow:{recordedAt,actor}};
+  }
+  const latest = booking.end <= today ? offset(-1,new Date(booking.end+'T12:00:00')) : today;
+  const parsed = new Date(arrivedOn+'T00:00:00Z');
+  if (!Number.isFinite(parsed.getTime()) || parsed.toISOString().slice(0,10) !== arrivedOn ||
+    arrivedOn < booking.start || arrivedOn > latest) {
+    throw new Error('Enter an arrival date within the booked stay, up to today.');
+  }
+  return {...booking,checkIn:{arrivedOn,recordedAt,actor}};
+}
+
+export function arrivalPaymentSummary(booking) {
+  const charged = Math.round(booking.total*100);
+  const paid = booking.payments.reduce((sum,payment) => sum+Math.round(payment.amount*100),0);
+  return {charged,paid,balance:Math.max(0,charged-paid)};
+}
+
+export function applyArrivalPayment(booking, total, amount, date, paymentId) {
+  const {charged,paid,balance} = arrivalPaymentSummary(booking);
+  const totalCents = Math.round(total*100);
+  const paymentCents = Math.round(amount*100);
+  if (!Number.isSafeInteger(totalCents) || total < 0 || (balance && totalCents < paid) ||
+    (!balance && totalCents !== charged)) {
+    throw new Error('Enter a valid booking total that covers payments already recorded.');
+  }
+  if (!Number.isSafeInteger(paymentCents) || amount < 0 || paymentCents > Math.max(0,totalCents-paid)) {
+    throw new Error('The payment received must be between zero and the adjusted balance.');
+  }
+  return {...booking,total:totalCents/100,payments:paymentCents
+    ? [...booking.payments,{id:paymentId,amount:paymentCents/100,date,type:'Payment'}] : booking.payments};
 }
 
 export function seed() {
@@ -63,9 +106,9 @@ export function inventory(properties) {
     : [{property:p.id,room:''}]);
 }
 
-export function occupancy(spaces, bookings, day, propertyWide = false) {
+export function occupancy(spaces, bookings, day) {
   const confirmed = bookings.filter(b => b.status === 'Confirmed' && b.start <= day && day < b.end);
-  return spaces.filter(space => confirmed.some(b => b.property === space.property && (propertyWide || !b.room || b.room === space.room))).length;
+  return spaces.filter(space => confirmed.some(b => b.property === space.property && spacesOverlap(b.room,space.room))).length;
 }
 
 

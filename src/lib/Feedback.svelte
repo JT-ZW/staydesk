@@ -1,5 +1,5 @@
 <script>
-  import {dismiss,notifications,progress} from '#lib/feedback.js';
+  import {dismiss,notificationDestination,notificationNavigation,notifications,openNotification,progress} from '#lib/feedback.js';
   function openProgress(node) {
     node.showModal();
     return {destroy:() => node.close()};
@@ -14,10 +14,17 @@
 {/if}
 
 <div class="toast-stack" aria-label="Notifications">
-  {#each $notifications as {id,message,kind} (id)}
+  {#each $notifications as item (item.id)}
+    {@const {id,message,kind} = item}
+    {@const destination = notificationDestination(item)}
     <div class="toast" class:failed={kind === 'error'}>
       <span class="toast-icon" aria-hidden="true">{kind === 'error' ? '!' : '✓'}</span>
-      <p role={kind === 'error' ? 'alert' : 'status'}>{message}</p>
+      <div>
+        <p role={kind === 'error' ? 'alert' : 'status'}>{message}</p>
+        {#if destination && $notificationNavigation}
+          <button type="button" class="toast-destination" onclick={() => openNotification(item)}>Open {destination} &rarr;</button>
+        {/if}
+      </div>
       <button aria-label="Dismiss notification" onclick={() => dismiss(id)}>×</button>
     </div>
   {/each}
@@ -37,6 +44,7 @@
   .toast-icon{display:grid;place-items:center;border-radius:8px;background:#eee8fc;color:#4e35ad;height:26px}
   .failed .toast-icon{color:#9a3042;background:#fae9ed}
   .toast button{border:0;min-width:44px;min-height:44px;padding:0;font-size:1.1rem}
+  .toast .toast-destination{color:var(--accent-text,#643e70);font-size:.85rem;text-decoration:underline;text-underline-offset:3px}
   @media(max-width:680px){.toast-stack{right:12px;bottom:max(12px,env(safe-area-inset-bottom));width:calc(100% - 24px)}}
   @media(prefers-reduced-motion:reduce){.process-spinner{animation:none}}
   @media print{.toast-stack,.process-dialog{display:none!important}}

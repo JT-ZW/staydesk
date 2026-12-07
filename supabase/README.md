@@ -48,7 +48,32 @@ Apply the workspace audit migration to enable **Audit** in connected workspaces.
 
 ### Property availability
 
-Apply the property availability migration to enforce one confirmed stay per property at a time. A confirmed stay blocks new or rescheduled bookings for every room and the whole unit. Existing overlapping enquiries or tentative bookings can be cancelled or moved. The migration preserves existing records.
+Apply all migrations through `202612030001_harden_property_availability.sql` to the Supabase project used by the app. A Vercel deployment alone does not apply database migrations.
+
+Apply the migrations through `202612070002_validate_booking_records.sql`. A confirmed room stay blocks that room and the whole-unit option for its booked nights. Other rooms can still be booked. A confirmed whole-unit stay blocks every room. The checkout date is available for another arrival. Enquiries and tentative stays do not reserve nights and can overlap each other. If a stay becomes confirmed, existing conflicting enquiries or tentative stays can be moved or cancelled. The database also validates bookable spaces and rejects financial changes that leave net payments above the booking total.
+
+Existing records are preserved. To find previously saved confirmed overlaps for review, run this read-only query in the Supabase SQL Editor:
+
+```sql
+select w.id as workspace_id, a.booking->>'property' as property_id,
+       a.booking->>'id' as first_booking_id, b.booking->>'id' as second_booking_id
+from public.staydesk_workspaces w
+cross join lateral jsonb_array_elements(w.data->'bookings') with ordinality a(booking, position)
+join lateral jsonb_array_elements(w.data->'bookings') with ordinality b(booking, position)
+  on a.position < b.position
+  and a.booking->>'property' = b.booking->>'property'
+  and (coalesce(a.booking->>'room', '') = '' or coalesce(b.booking->>'room', '') = ''
+       or a.booking->>'room' = b.booking->>'room')
+  and (a.booking->>'start')::date < (b.booking->>'end')::date
+  and (b.booking->>'start')::date < (a.booking->>'end')::date
+where a.booking->>'status' = 'Confirmed' and b.booking->>'status' = 'Confirmed';
+```
+
+## Find bookings, guests, and properties
+
+Apply the migrations through `202612030002_workspace_record_directory.sql`. In the Supabase Table Editor, open the `public` schema and look for `staydesk_bookings`, `staydesk_guests`, and `staydesk_properties`. These read-only views show one row per record, with a `workspace_id` column for filtering. They use the same workspace access rules as the underlying data. The records themselves are stored in the `data` field of `staydesk_workspaces`.
+
+To change a booking, open **Bookings → Details**, edit the fields, and choose **Save changes**. The **Updated** badge appears after a booking detail changes. To remove a test booking, select **Delete booking** from the same editor and confirm the exact guest and dates. This releases availability, removes that booking's payment records from reports, and records the deletion in **Audit**. Guest profiles and issued documents are retained.
 
 ## Vercel preview and production
 

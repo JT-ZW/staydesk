@@ -1,16 +1,16 @@
 <script>
   import { onMount, tick } from 'svelte';
-  import { database, load, saveDatabase, seed, statuses, dateKey, offset, conflict, conflictingStays, changesBookingAllocation, bookingAlternatives, hasPastStayChange, inventory, occupancy } from '#lib/model.js';
+  import { canCheckIn, resolveArrival, arrivalPaymentSummary, applyArrivalPayment, database, saveDatabase, seed, statuses, dateKey, offset, conflict, conflictingStays, changesBookingAllocation, bookingAlternatives, hasPastStayChange, inventory, occupancy } from '#lib/model.js';
   import {supabase} from '#lib/supabase.js';
   import {readCloudWorkspace,writeCloudWorkspace} from '#lib/cloud-workspace.js';
   import Brand from '#lib/Brand.svelte';
   import BookingGuest from '#lib/BookingGuest.svelte';
   import BookingDate from '#lib/BookingDate.svelte';
   import HeaderTools from '#lib/HeaderTools.svelte';
+  import DateCalendar from '#lib/DateCalendar.svelte';
   import Timeline from '#lib/Timeline.svelte';
-  import {notify,runProcess} from '#lib/feedback.js';
+  import {notificationNavigation,notify,runProcess} from '#lib/feedback.js';
   import {goto} from '$app/navigation';
-  import {endDemoSession} from '#lib/demo-session.js';
   import Reports from '#lib/Reports.svelte';
   import Settings from '#lib/Settings.svelte';
   import {workspaceSettings,bookingDefaults,documentNumber,documentFilename} from '#lib/settings.js';
@@ -25,40 +25,49 @@
 
   let routeData;
   export {routeData as data};
-  let ready = false;
+  let ready = false, loadFailed = false;
   const emptyWorkspace = {settings:{name:'Workspace',currencies:'USD'},bookings:[],guests:[],properties:[],documents:[]};
   const navigation = [['Dashboard','◫'],['Bookings','≡'],['Calendar','▦'],['Properties','⌂'],['Guests','♙'],['Reports','▥'],['Settings','⚙'],['Audit','≡'],['Admin','◇']];
   let page = 'Dashboard', editor = '', error = '', draft = {}, documentPreview = null;
+  let reviewingArrivals = false, arrivalId = '', arrivalError = '', arrivalDates = {}, arrivalCharges = {};
   let openDate = '', dismissedConflict = '';
   let newGuest = null, initialEditorState = '';
   let calendarStart = dateKey();
   let calendarScroll = 0, menuOpen = false, mainContent;
   const filterMemory = {};
   let propertyFilter = '', statusFilter = '';
-  let calendarView = 'Timeline', bookingSearch = '', month = new Date(), roomFilter = '';
-  let data, workspace, bookings, arrivals, filtered, days, selectedProperty;
+  let calendarView = 'Week', bookingSearch = '', roomFilter = '';
+  let data, workspace, bookings, arrivals, filtered, selectedProperty;
   let spaces, forecast, occupiedToday, occupancyRate;
   $: spaces = inventory(data.properties);
   $: forecast = Array.from({length:7}, (_,i) => {
     const day = offset(i);
-    return {day,booked:occupancy(spaces,bookings,day,true)};
+    return {day,booked:occupancy(spaces,bookings,day)};
   });
   $: occupiedToday = forecast[0].booked;
   $: occupancyRate = spaces.length ? Math.round(100 * occupiedToday / spaces.length) : 0;
+  async function initialize() {
+    loadFailed = false;
+    ready = await runProcess('Loading workspace',async () => {
+      database.set(await readCloudWorkspace());
+    },{join:true,error:'Could not load the workspace. Check the connection and database setup.'});
+    loadFailed = !ready;
+    if (ready && !$database.active && $database.isAdmin) page = 'Admin';
+    await tick();
+    if (ready && overdueArrivals.length) reviewingArrivals = true;
+  }
   onMount(() => {
-    async function initialize() {
-      ready = await runProcess('Loading workspace',async () => {
-        if (routeData.demo) load();
-        else database.set(await readCloudWorkspace());
-      },{join:true,error:'Could not load the workspace. Check the connection and database setup.'});
-      if (ready && !routeData.demo && !$database.active && $database.isAdmin) page = 'Admin';
-    }
     void initialize();
+    notificationNavigation.set(openNotificationPage);
+    return () => notificationNavigation.set(null);
   });
   $: workspace = $database.workspaces[$database.active];
   $: data = workspace?.data ?? emptyWorkspace;
   $: preferences = workspaceSettings(data.settings);
   $: bookings = data.bookings;
+  $: overdueArrivals = bookings.filter(b => canCheckIn(b) && b.start < dateKey())
+    .sort((a,b) => a.start.localeCompare(b.start));
+  $: arrivalReview = arrivalId ? bookings.filter(b => b.id === arrivalId && canCheckIn(b)) : overdueArrivals;
   $: guestProfile = editor === 'guest' ? guestDirectory(data.guests.filter(g => g.id === draft.id),bookings,dateKey())[0] : null;
   $: arrivals = bookings.filter(b => b.status === 'Confirmed' && b.start >= dateKey()).sort((a,b) => a.start.localeCompare(b.start));
   $: filtered = bookings.filter(b => (!propertyFilter || b.property === propertyFilter) && (!statusFilter || b.status === statusFilter) && (!roomFilter || !b.room || b.room === roomFilter) && (!bookingSearch.trim() || [guestName(b.guest,data.guests),propertyName(b.property,data.properties),b.room,b.source].some(value => value?.toLowerCase().includes(bookingSearch.trim().toLowerCase()))));
@@ -68,11 +77,12 @@
   $: overlaps = editor === 'booking' ? conflictingStays(bookings,draft) : [];
   $: availabilityConflict = overlaps.length > 0 && changesBookingAllocation(draft,savedBooking);
   $: alternatives = availabilityConflict ? bookingAlternatives(bookings,draft) : [];
-  $: conflictKey = availabilityConflict ? [draft.property,draft.start,draft.end].join('|') : '';
+  $: conflictKey = availabilityConflict ? JSON.stringify([draft.property,draft.room,draft.start,draft.end]) : '';
   $: if (!conflictKey) dismissedConflict = '';
   $: alternateProperties = availabilityConflict ? availableProperties(data.properties,bookings,draft) : [];
+  $: alternateRooms = availabilityConflict && selectedProperty?.mode !== 'Whole unit'
+    ? (selectedProperty?.rooms ?? []).filter(room => room !== draft.room && !conflict(bookings,{...draft,room})) : [];
   $: editorDirty = Boolean(editor && editorState(draft,newGuest) !== initialEditorState);
-  $: days = calendarDays(month);
 
   const id = () => crypto.randomUUID();
   const money = (value, currency = 'USD') => new Intl.NumberFormat('en-US',{style:'currency',currency}).format(value);
@@ -80,20 +90,19 @@
   const propertyName = (property, list) => list.find(p => p.id === property)?.name ?? 'Property';
   const paid = b => b.payments.reduce((sum,p) => sum+Math.round(p.amount*100),0)/100;
   const shortDate = v => new Date(v+'T12:00:00').toLocaleDateString('en-GB',{day:'numeric',month:'short'});
-  function calendarDays(value) {
-    const first = new Date(value.getFullYear(),value.getMonth(),1);
-    return Array.from({length:42},(_,i) => offset(i-((first.getDay()+6)%7),first));
-  }
-  function persist(update) { return saveDatabase(update,routeData.demo ? undefined : writeCloudWorkspace); }
+  function persist(update) { return saveDatabase(update,writeCloudWorkspace); }
   async function mutate(key, value) {
     await persist(db => ({...db,workspaces:{...db.workspaces,[db.active]:{...workspace,data:{...data,[key]:value}}}}));
   }
   function availableProperties(properties, items, candidate) {
-    return properties.filter(property => property.id !== candidate.property &&
-      (property.mode !== 'Rooms' || property.rooms.length) &&
-      !conflict(items,{...candidate,property:property.id}))
-      .map(property => ({property,room:property.mode !== 'Whole unit' && property.rooms.includes(candidate.room)
-        ? candidate.room : property.mode === 'Rooms' ? property.rooms[0] : ''}));
+    return properties.filter(property => property.id !== candidate.property).flatMap(property => {
+      const roomOptions = property.mode === 'Whole unit' ? [''] : [
+        ...(property.mode === 'Rooms' ? [] : ['']), ...property.rooms
+      ];
+      const preferredRoom = roomOptions.includes(candidate.room) && !conflict(items,{...candidate,property:property.id,room:candidate.room})
+        ? candidate.room : roomOptions.find(room => !conflict(items,{...candidate,property:property.id,room}));
+      return preferredRoom === undefined ? [] : [{property,room:preferredRoom}];
+    });
   }
   function useAvailabilityAlternative(changes) {
     draft = {...draft,...changes};
@@ -126,11 +135,8 @@
   }
   function signOut() {
     return runProcess('Signing out',async () => {
-        if (routeData.demo) endDemoSession();
-        else {
-          const {error} = await supabase().auth.signOut({scope:'local'});
-          if (error) throw error;
-        }
+        const {error} = await supabase().auth.signOut({scope:'local'});
+        if (error) throw error;
         database.set({active:null,workspaces:{}});
         await goto('/sign-in',{replace:true});
     });
@@ -155,6 +161,18 @@
     ({bookingSearch = '',propertyFilter = '',roomFilter = '',statusFilter = ''} = filterMemory[next] ?? {});
     page = next;
   }
+  function openNotificationPage(next) {
+    if (!ready || !navigation.some(([name]) => name === next)) return false;
+    if (next === 'Admin' ? !$database.isAdmin : !workspace) return false;
+    if (editor && !closeEditor()) return false;
+    menuOpen = false;
+    navigate(next);
+    void tick().then(() => {
+      mainContent?.focus({preventScroll:true});
+      window.scrollTo(0,0);
+    });
+    return true;
+  }
   function open(kind, item = {}) {
     if (editor && !mayDiscard()) return;
     error = ''; editor = kind; openDate = '';
@@ -165,6 +183,56 @@
     initialEditorState = editorState(draft,newGuest);
   }
   function upsert(list, item) { return list.some(x => x.id === item.id) ? list.map(x => x.id === item.id ? item : x) : [...list,item]; }
+  function reviewArrival(booking) {
+    if (!canCheckIn(booking)) return;
+    arrivalId = booking.id;
+    arrivalError = '';
+    arrivalDates = {};
+    arrivalCharges = {};
+    reviewingArrivals = true;
+  }
+  function closeArrivalReview(event) {
+    event?.preventDefault();
+    reviewingArrivals = false;
+    arrivalId = '';
+    arrivalError = '';
+    arrivalDates = {};
+    arrivalCharges = {};
+  }
+  async function recordArrival(booking, noShow = false, payment = null) {
+    if (noShow && !window.confirm('Cancel this booking as a no-show? Its payments and refunds will stay on record.')) return;
+    const today = dateKey();
+    arrivalError = '';
+    await runProcess(noShow ? 'Recording no-show' : 'Checking in guest',async () => {
+      const saved = bookings.find(item => item.id === booking.id);
+      let updated;
+      try {
+        if (!saved) throw new Error('This booking no longer exists.');
+        updated = resolveArrival(saved,noShow ? null : arrivalDates[saved.id] ?? saved.start,today,routeData.profile?.email ?? null);
+        if (!noShow) updated = applyArrivalPayment(updated,payment.total,payment.amount,today,id());
+      } catch (failure) {
+        arrivalError = failure.message;
+        return false;
+      }
+      try {
+        await mutate('bookings',upsert(bookings,updated));
+      } catch (failure) {
+        arrivalError = failure.code === 'STALE_WORKSPACE' ? failure.message : 'Could not save the arrival decision. Please try again.';
+        return false;
+      }
+      await tick();
+      if (!arrivalReview.length) closeArrivalReview();
+      notify(noShow ? 'No-show recorded.' : 'Guest checked in.','success','Bookings');
+    });
+  }
+  function submitArrival(event, booking) {
+    event.preventDefault();
+    const fields = new FormData(event.currentTarget);
+    void recordArrival(booking,false,{
+      total:Number(fields.get('arrival-total') ?? booking.total),
+      amount:Number(fields.get('arrival-payment') ?? 0)
+    });
+  }
   async function submitEditor(event) {
     event.preventDefault();
     const operations = {
@@ -180,7 +248,7 @@
       try {
         await action();
       } catch (failure) {
-        if (failure.code === '23P01') error = 'This property already has a confirmed booking for those dates.';
+        if (failure.code === '23P01') error = 'The selected space overlaps a confirmed booking for those dates.';
         else if (failure.code === 'STALE_WORKSPACE') error = failure.message;
         else throw failure;
       }
@@ -202,11 +270,15 @@
     const {paymentType,paymentAmount,paymentDate,...b} = draft;
     if (!Number.isSafeInteger(b.guestCount) || b.guestCount < 1) return error = 'Enter a total of at least one guest.';
     const original = bookings.find(item => item.id === b.id);
+    if (b.status !== 'Cancelled' && original?.cancellationReason === 'No-show') {
+      delete b.cancellationReason;
+      delete b.noShow;
+    }
     if (hasPastStayChange(b,original)) return error = 'New stay dates must be today or later.';
     if (newGuest && !newGuest.name.trim()) return error = 'Enter the guest name.';
     if ((!newGuest && !data.guests.some(g => g.id === b.guest)) || !selectedProperty || !b.start || !b.end || b.end <= b.start) return error = 'Choose a guest, property, and check-out after check-in.';
     if ((!b.room && selectedProperty.mode === 'Rooms') || (b.room && (selectedProperty.mode === 'Whole unit' || !selectedProperty.rooms.includes(b.room)))) return error = 'Choose a bookable space.';
-    if (changesBookingAllocation(b,original) && conflict(bookings,b)) return error = 'This property already has a confirmed booking for those dates.';
+    if (changesBookingAllocation(b,original) && conflict(bookings,b)) return error = 'The selected space overlaps a confirmed booking for those dates.';
     if (original?.payments.length && original.currency !== b.currency) return error = 'A booking with payments must keep its currency.';
     if (b.total < paid(b)) return error = 'The total must cover payments already recorded.';
     if (b.status === 'Confirmed' && paymentType !== 'None') {
@@ -226,6 +298,26 @@
       });
     } else await mutate('bookings',upsert(bookings,b));
     editor = ''; notify('Booking saved.');
+  }
+  async function deleteBooking() {
+    const booking = savedBooking;
+    if (!booking) return;
+    const guest = guestName(booking.guest,data.guests);
+    const dates = shortDate(booking.start)+' – '+shortDate(booking.end);
+    const paymentNote = booking.payments?.length ? ' Its recorded payments and refunds will be removed from reports. Issued documents will remain.' : '';
+    if (!window.confirm(`Permanently delete the booking for ${guest} (${dates})? Unsaved changes will be discarded.${paymentNote}`)) return;
+    error = '';
+    await runProcess('Deleting booking',async () => {
+      try {
+        await mutate('bookings',bookings.filter(item => item.id !== booking.id));
+      } catch (failure) {
+        if (failure.code !== 'STALE_WORKSPACE') throw failure;
+        error = failure.message;
+        notify(error,'error');
+        return false;
+      }
+      editor = '';
+    },{success:'Booking deleted.',error:'Could not delete the booking. Please try again.'});
   }
   async function saveProperty() {
     const {roomText,...property} = draft;
@@ -285,7 +377,7 @@
     await persist(db => ({...db,active:key}));
     navigate('Dashboard');
     for (const name of Object.keys(filterMemory)) delete filterMemory[name];
-    calendarStart = dateKey(); month = new Date(); calendarScroll = 0;
+    calendarStart = dateKey(); calendarScroll = 0;
   }
   async function saveGuest() {
     const name = draft.name.trim();
@@ -303,17 +395,23 @@
     <div class="shell-brand"><Brand /></div>
     <div class="portfolio"><small>Current workspace</small><strong>{data.settings.name}</strong></div>
     <nav id="main-navigation" class:menu-open={menuOpen} aria-label="Main navigation">
-      {#each navigation.filter(([name]) => name === 'Admin' ? (routeData.demo || $database.isAdmin) : ready && Boolean(workspace)) as [name,icon]}
+      {#each navigation.filter(([name]) => name === 'Admin' ? $database.isAdmin : ready && Boolean(workspace)) as [name,icon]}
         <button class:active={page === name} aria-current={page === name ? 'page' : undefined} onclick={() => navigateFromMenu(name)}><span aria-hidden="true">{icon}</span>{name}</button>
       {/each}
 
     </nav>
-    <div class="sidefoot"><b>{initials(data.settings.name)}</b><span>{data.settings.name}<small>{routeData.demo ? 'Demo workspace' : 'Connected workspace'}</small></span></div>
+    <div class="sidefoot"><b>{initials(data.settings.name)}</b><span>{data.settings.name}<small>Connected workspace</small></span></div>
   </aside>
   <main tabindex="-1" bind:this={mainContent}>
     <header class="top">
-      <button class="mobile-menu" aria-expanded={menuOpen} aria-controls="mobile-navigation" onclick={() => menuOpen = !menuOpen}>{menuOpen ? 'Close menu' : 'Menu'}</button>
-      <span><span class="mobile-brand"><Brand /></span><strong>{page === 'Admin' ? 'Platform' : data.settings.name}</strong> <i>/</i> {page}</span>
+      <button type="button" class="mobile-menu icon-control" aria-label={menuOpen ? 'Close navigation' : 'Open navigation'}
+        aria-expanded={menuOpen} aria-controls="mobile-navigation" onclick={() => menuOpen = !menuOpen}>
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d={menuOpen ? 'M6 6l12 12M18 6L6 18' : 'M4 6h16M4 12h16M4 18h16'}/>
+        </svg>
+      </button>
+      <span class="mobile-brand"><Brand /></span>
+      <span class="workspace-context"><strong title={page === 'Admin' ? 'Platform' : data.settings.name}>{page === 'Admin' ? 'Platform' : data.settings.name}</strong><i aria-hidden="true">/</i><span>{page}</span></span>
       <div class="top-actions">
         {#if ready && Object.values($database.workspaces).filter(tenant => tenant.enabled).length > 1}
           <label><span class="sr-only">Switch workspace</span><select value={$database.active ?? ''} onchange={event => {const key = event.currentTarget.value;runProcess('Opening workspace',() => selectWorkspace(key));}}>
@@ -322,21 +420,26 @@
         {/if}
         {#if ready && workspace && page !== 'Admin'}<button class="primary header-booking" onclick={() => open('booking')}><span aria-hidden="true">＋</span><span>New booking</span></button>{/if}
         <HeaderTools showNotifications profile={{
-          ...routeData.profile, demo:routeData.demo,
-          name:routeData.demo ? 'Demo account' : routeData.profile?.name,
-          role:routeData.demo ? 'Demo user' : !ready ? 'Loading…' : $database.isAdmin ? 'Platform administrator' : 'Operator',
+          ...routeData.profile,
+          role:!ready ? 'Loading…' : $database.isAdmin ? 'Platform administrator' : 'Operator',
           workspace:workspace && ready ? data.settings.name : 'No active workspace'
         }} onSignOut={signOut} />
       </div>
       <nav id="mobile-navigation" aria-label="Mobile navigation" hidden={!menuOpen}>
-        {#each navigation.filter(([name]) => name === 'Admin' ? (routeData.demo || $database.isAdmin) : ready && Boolean(workspace)) as [name,icon]}
+        {#each navigation.filter(([name]) => name === 'Admin' ? $database.isAdmin : ready && Boolean(workspace)) as [name,icon]}
           <button class:active={page === name} aria-current={page === name ? 'page' : undefined} onclick={() => navigateFromMenu(name)}><span aria-hidden="true">{icon}</span>{name}</button>
         {/each}
       </nav>
     </header>
     <section class="content">
       {#if !ready}
-        <h1>Workspace</h1><p>Loading workspace data. If loading fails, refresh to retry.</p>
+        <h1>Workspace</h1>
+        {#if loadFailed}
+          <p class="error" role="alert">Could not load the workspace. Check your connection and try again.</p>
+          <button type="button" onclick={initialize}>Retry loading workspace</button>
+        {:else}
+          <p role="status">Loading workspace data.</p>
+        {/if}
       {:else if !workspace && !$database.isAdmin}
         <h1>No workspace assigned</h1><p>Ask your Staydesk administrator to add your account to a workspace.</p>
       {:else if page === 'Dashboard'}
@@ -346,7 +449,7 @@
             <article><span class="metric-icon">{icon}</span><p>{label}</p><strong>{value}</strong><small>{detail}</small></article>
           {/each}
         </div>
-        <Worklist {bookings} guests={data.guests} properties={data.properties} onOpen={b => open('booking',b)} />
+        <Worklist {bookings} guests={data.guests} properties={data.properties} onOpen={b => open('booking',b)} onCheckIn={reviewArrival} onReview={reviewArrival} />
         <div class="dashboard-grid analytics">
           <section class="panel"><div class="panelhead"><div><h2>Occupancy outlook</h2><p>Spaces blocked by confirmed stays over the next seven nights</p></div><button onclick={() => navigate('Calendar')}>Open calendar</button></div>
             <div class="forecast">{#each forecast as {day,booked}}<div class="forecast-day">
@@ -362,26 +465,34 @@
         </div>
       {:else if page === 'Bookings' || page === 'Calendar'}
         <h1>{page === 'Calendar' ? 'Booking calendar' : page}</h1><p class="subtitle">{page === 'Calendar' ? 'Check stay dates across your properties.' : 'Manage enquiries, reservations, payments, and documents.'}</p>
-        <div class="toolbar">
-          <label>Search<input type="search" placeholder="Guest, property, or room" bind:value={bookingSearch}></label>
+        <div class="toolbar" class:calendar-filters={page === 'Calendar'}>
+          <label>Search<input type="search" placeholder={page === 'Calendar' ? 'Search bookings' : 'Guest, property, or room'} bind:value={bookingSearch}></label>
           <label>Property<select bind:value={propertyFilter} onchange={() => roomFilter = ''}><option value="">All properties</option>{#each data.properties as p}<option value={p.id}>{p.name}</option>{/each}</select></label>
           {#if propertyFilter}<label>Room<select bind:value={roomFilter}><option value="">All spaces</option>{#each data.properties.find(p=>p.id===propertyFilter)?.rooms ?? [] as room}<option>{room}</option>{/each}</select></label>{/if}<label>Status<select bind:value={statusFilter}><option value="">All statuses</option>{#each statuses as status}<option>{status}</option>{/each}</select></label>
           <button onclick={() => navigate(page === 'Calendar' ? 'Bookings' : 'Calendar')}>{page === 'Calendar' ? 'List view' : 'Calendar view'}</button>
         </div>
         {#if page === 'Calendar'}
-          <div class="calendar-tools"><div class="view-switch" aria-label="Calendar view">{#each ['Timeline','Month'] as view}<button aria-pressed={calendarView === view} onclick={() => calendarView = view}>{view}</button>{/each}</div><div class="legend">{#each statuses as status}<span class="badge {status}">{status}</span>{/each}</div></div>
-          {#if calendarView === 'Timeline'}
-            <Timeline bind:start={calendarStart} bind:scrollLeft={calendarScroll} properties={data.properties.filter(p => !propertyFilter || p.id === propertyFilter)} availabilityBookings={bookings} bookings={filtered.filter(b => statusFilter || b.status !== 'Cancelled')} guests={data.guests} {roomFilter} onOpen={b => open('booking',b)} onCreate={values => open('booking',values)} />
-          {:else}
-          <section class="panel"><div class="panelhead"><h2>{month.toLocaleDateString('en-GB',{month:'long',year:'numeric'})}</h2><div class="actions"><button onclick={() => month = new Date(month.getFullYear(),month.getMonth()-1,1)}>Previous</button><button onclick={() => month = new Date()}>Today</button><button onclick={() => month = new Date(month.getFullYear(),month.getMonth()+1,1)}>Next</button></div></div>
-
-          <div class="scroll"><div class="calendar">{#each ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'] as day}<strong>{day}</strong>{/each}
-            {#each days as day}<div class:outside={Number(day.slice(5,7)) !== month.getMonth()+1}><time datetime={day}>{Number(day.slice(8))}</time>{#each filtered.filter(b => (statusFilter || b.status !== 'Cancelled') && b.start <= day && day < b.end) as b}<button class="badge {b.status}" title={propertyName(b.property,data.properties)} onclick={() => open('booking',b)}>{guestName(b.guest,data.guests)} · {b.status}</button>{/each}</div>{/each}
-          </div></div></section>
-          {/if}
+          {@const calendarProperties = data.properties.filter(p => !propertyFilter || p.id === propertyFilter)}
+          {@const calendarBookings = filtered.filter(b => statusFilter || b.status !== 'Cancelled')}
+          <div class="calendar-tools">
+            <div class="view-switch" aria-label="Calendar view">
+              {#each ['Week','Month'] as view}<button aria-pressed={calendarView === view} onclick={() => calendarView = view}>{view}</button>{/each}
+            </div>
+            <div class="legend">{#each statuses as status}<span class="badge {status}">{status}</span>{/each}</div>
+          </div>
+          <div class="calendar-layout">
+            {#if calendarView === 'Week'}
+              <div class="calendar-timeline">
+                <Timeline bind:start={calendarStart} bind:scrollLeft={calendarScroll} properties={calendarProperties} availabilityBookings={bookings} bookings={calendarBookings} guests={data.guests} {roomFilter} onOpen={b => open('booking',b)} onCreate={values => open('booking',values)} />
+              </div>
+            {/if}
+            <div class:compact-week={calendarView === 'Week'}>
+              <DateCalendar view={calendarView} bind:selected={calendarStart} properties={calendarProperties} availabilityBookings={bookings} bookings={calendarBookings} guests={data.guests} {roomFilter} onOpen={b => open('booking',b)} onCreate={values => open('booking',values)} />
+            </div>
+          </div>
         {:else}
           <div class="panel scroll"><table><thead><tr><th>Guest</th><th>Property / space</th><th>Stay</th><th>Status</th><th>Value / due</th><th>Actions</th></tr></thead><tbody>
-          {#each filtered as b}<tr><td><strong>{guestName(b.guest,data.guests)}</strong><small>{b.guestCount ?? 1} {(b.guestCount ?? 1) === 1 ? 'guest' : 'guests'} · {b.source}</small></td><td>{propertyName(b.property,data.properties)}<small>{b.room || 'Whole unit'}</small></td><td>{shortDate(b.start)} – {shortDate(b.end)}</td><td><span class="badge {b.status}">{b.status}</span>{#if ['Enquiry','Tentative'].includes(b.status) && conflict(bookings,b)}<small>Property unavailable</small>{/if}</td><td>{money(b.total,b.currency)}<small>{money(b.total-paid(b),b.currency)} due</small></td><td><button onclick={() => open('booking',b)}>Details</button></td></tr>
+          {#each filtered as b}<tr><td><strong>{guestName(b.guest,data.guests)}</strong><small>{b.guestCount ?? 1} {(b.guestCount ?? 1) === 1 ? 'guest' : 'guests'} · {b.source}</small></td><td>{propertyName(b.property,data.properties)}<small>{b.room || 'Whole unit'}</small></td><td>{shortDate(b.start)} – {shortDate(b.end)}</td><td><span class="badge {b.status}">{b.status}</span>{#if b.status === 'Confirmed' && b.checkIn} <span class="badge Enquiry" title={'Arrived ' + shortDate(b.checkIn.arrivedOn) + (b.checkIn.actor ? ' | Recorded by ' + b.checkIn.actor : '')}>Checked in</span>{:else if b.cancellationReason === 'No-show'} <span class="badge Cancelled">No-show</span>{/if}{#if b.updatedAt} <span class="badge booking-updated" title={new Date(b.updatedAt).toLocaleString()}>Updated</span>{/if}{#if ['Enquiry','Tentative'].includes(b.status) && conflict(bookings,b)}<small>Selected space unavailable</small>{/if}</td><td>{money(b.total,b.currency)}<small>{money(b.total-paid(b),b.currency)} due</small></td><td><div class="actions">{#if canCheckIn(b)}<button onclick={() => reviewArrival(b)}>Check in</button>{/if}<button onclick={() => open('booking',b)}>Details</button></div></td></tr>
           {:else}<tr><td colspan="6">No bookings match these filters.</td></tr>{/each}</tbody></table></div>
         {/if}
       {:else if page === 'Properties'}
@@ -393,11 +504,11 @@
       {:else if page === 'Reports'}
         <Reports {bookings} properties={data.properties} defaultCurrency={data.settings.currencies.split(',')[0]} />
       {:else if page === 'Audit'}
-        {#key $database.active}<Audit workspaceId={$database.active} workspaceName={data.settings.name} demo={routeData.demo} />{/key}
+        {#key $database.active}<Audit workspaceId={$database.active} workspaceName={data.settings.name} />{/key}
       {:else if page === 'Settings'}
         <Settings settings={data.settings} documents={data.documents} onSave={settings => runProcess('Saving settings',() => mutate('settings',settings),{success:'Settings saved.'})} onPreview={doc => documentPreview = doc} />
       {:else}
-        <Admin invitesEnabled={!routeData.demo && $database.isAdmin} workspaces={$database.workspaces} active={$database.active} activity={$database.activity ?? []}
+        <Admin invitesEnabled={$database.isAdmin} workspaces={$database.workspaces} active={$database.active} activity={$database.activity ?? []}
           onCreate={() => open('workspace')} onSwitch={key => runProcess('Opening workspace',() => selectWorkspace(key),{success:'Workspace opened.'})} onChangeStatus={changeWorkspaceStatus} />
             {/if}
     </section>
@@ -420,7 +531,7 @@
               <div class="booking-dates">
                 <BookingDate label="Check-in" value={draft.start} minimum={dateKey()} hint={'From '+preferences.checkIn}
                   expanded={openDate === 'start'} onToggle={() => openDate = openDate === 'start' ? '' : 'start'} onSelect={selectCheckIn} />
-                <BookingDate label="Check-out" value={draft.end} minimum={draft.start >= dateKey() ? offset(1,new Date(draft.start+'T12:00:00')) : dateKey()} hint={'By '+preferences.checkOut}
+                <BookingDate label="Check-out" value={draft.end} minimum={draft.start >= dateKey() ? offset(1,new Date(draft.start+'T12:00:00')) : dateKey()} hint={'By '+preferences.checkOut+' · checkout day is available for arrivals'}
                   expanded={openDate === 'end'} onToggle={() => openDate = openDate === 'end' ? '' : 'end'} onSelect={end => {draft.end = end;error = '';}} />
               </div>
             </div>
@@ -447,7 +558,7 @@
               <label>Booking total<input type="number" min="0" step="0.01" required bind:value={draft.total}></label>
               <label>Currency<select disabled={Boolean(savedBooking?.payments.length)} bind:value={draft.currency}>{#each new Set([...data.settings.currencies.split(','),draft.currency]) as code}<option>{code}</option>{/each}</select></label>
             </div>
-            <p class="booking-hint">{draft.status === 'Confirmed' ? 'A confirmed stay blocks the entire property.' : 'This status does not block the property.'}</p>
+            <p class="booking-hint">{draft.status === 'Confirmed' ? (draft.room ? 'This booking reserves the selected room.' : 'This booking reserves the whole unit and all its rooms.') : 'This status does not reserve the selected space.'}</p>
             {#if savedBooking && ['Enquiry','Tentative'].includes(draft.status)}
               <details class="booking-extra"><summary class="disclosure-trigger">Follow-up{#if draft.followup} · {shortDate(draft.followup)}{/if}</summary>
                 <label>Follow-up date<input type="date" bind:value={draft.followup}></label>
@@ -456,14 +567,14 @@
           </section>
         {#if availabilityConflict}
           <section class="conflict-panel" aria-label="Availability conflict">
-            <h3>This property has a confirmed booking</h3>
-            <p>Choose different dates or another property to save this booking.</p>
+            <h3>The selected space overlaps a confirmed booking</h3>
+            <p>Choose an available room, different dates, or another property.</p>
             <button type="button" onclick={() => dismissedConflict = ''}>View available options</button>
           </section>
         {/if}
         {#if draft.status === 'Confirmed'}
-          <fieldset><legend>Payment at confirmation</legend><div class="fields">
-            <label>Payment<select bind:value={draft.paymentType}><option value="None">No payment yet</option><option>Deposit</option><option>Full payment</option></select></label>
+          <fieldset><legend>Payment at confirmation (optional)</legend><div class="fields">
+            <label>Payment<select bind:value={draft.paymentType}><option value="None">{savedBooking ? 'No new payment' : 'Payment upon arrival'}</option><option>Deposit</option><option>Full payment</option></select></label>
             {#if draft.paymentType !== 'None'}<label>Payment date<input type="date" required bind:value={draft.paymentDate}></label>{/if}
             {#if draft.paymentType === 'Deposit'}<label>Amount paid<input type="number" step="0.01" min="0.01" required bind:value={draft.paymentAmount}></label>{/if}
             {#if draft.paymentType === 'Full payment'}<p>{money(Math.max(0,(draft.total ?? 0)-paid(draft)),draft.currency)} due</p>{/if}
@@ -522,7 +633,7 @@
           {/if}
         {/if}
       {/if}
-      <div class="dialog-actions"><button type="button" class="secondary-action" onclick={() => closeEditor()}>Cancel</button><button class="primary save-action" disabled={availabilityConflict || (editor === 'booking' && !data.properties.length)}>{editor === 'booking' ? (savedBooking ? 'Save changes' : 'Create booking') : editor === 'payment' ? (draft.type === 'Refund' ? 'Record refund' : 'Record payment') : 'Save '+editor}</button></div>
+      <div class="dialog-actions">{#if savedBooking}<button type="button" class="delete-booking" onclick={deleteBooking}>Delete booking</button>{/if}<button type="button" class="secondary-action" onclick={() => closeEditor()}>Cancel</button><button class="primary save-action" disabled={availabilityConflict || (editor === 'booking' && !data.properties.length)}>{editor === 'booking' ? (savedBooking ? 'Save changes' : 'Create booking') : editor === 'payment' ? (draft.type === 'Refund' ? 'Record refund' : 'Record payment') : 'Save '+editor}</button></div>
     </form>
   </dialog>
 {/if}
@@ -530,12 +641,16 @@
 {#if conflictKey && dismissedConflict !== conflictKey}
   <dialog class="dialog availability-dialog" use:showModal oncancel={dismissConflict} aria-labelledby="availability-title" aria-describedby="availability-description">
     <div class="dialog-head"><h2 id="availability-title">Booking conflict</h2><button type="button" onclick={() => dismissConflict()} aria-label="Close warning">×</button></div>
-    <p id="availability-description"><strong>{propertyName(draft.property,data.properties)}</strong> is unavailable for {shortDate(draft.start)}–{shortDate(draft.end)}. A confirmed stay blocks every room in the property.</p>
+    <p id="availability-description"><strong>{draft.room || 'Whole unit'} at {propertyName(draft.property,data.properties)}</strong> overlaps a confirmed stay for {shortDate(draft.start)}–{shortDate(draft.end)}.</p>
     <ul class="availability-stays">
       {#each overlaps as booking (booking.id)}
         <li>{booking.room || 'Whole unit'} · {shortDate(booking.start)}–{shortDate(booking.end)}</li>
       {/each}
     </ul>
+    {#if alternateRooms.length}
+      <h3>Available rooms for these dates</h3>
+      <div class="actions">{#each alternateRooms as room}<button type="button" onclick={() => useAvailabilityAlternative({room})}>{room}</button>{/each}</div>
+    {/if}
     {#if alternatives.length}
       <h3>Nearby dates at this property</h3>
       <div class="actions">{#each alternatives as {start,end}}<button type="button" onclick={() => useAvailabilityAlternative({start,end})}>{shortDate(start)}–{shortDate(end)}</button>{/each}</div>
@@ -546,8 +661,64 @@
         <button type="button" onclick={() => useAvailabilityAlternative({property:property.id,room})}>{property.name} · {room || 'Whole unit'}</button>
       {/each}</div>
     {/if}
-    {#if !alternatives.length && !alternateProperties.length}<p>Try changing the dates or stay length.</p>{/if}
+    {#if !alternatives.length && !alternateProperties.length && !alternateRooms.length}<p>Try changing the dates or stay length.</p>{/if}
     <div class="dialog-actions"><button type="button" class="primary" onclick={() => dismissConflict()}>Keep editing</button></div>
+  </dialog>
+{/if}
+
+{#if reviewingArrivals}
+  <dialog class="dialog arrival-review" use:showModal oncancel={closeArrivalReview} aria-labelledby="arrival-review-title">
+    <div class="dialog-head">
+      <h2 id="arrival-review-title">{arrivalId ? 'Check in guest' : 'Review missed arrivals'}</h2>
+      <button type="button" aria-label="Close arrival review" onclick={() => closeArrivalReview()}>&times;</button>
+    </div>
+    <p>{arrivalId ? 'Confirm the date the guest arrived.' : 'These confirmed bookings were due to arrive before today. Confirm whether each guest arrived.'}</p>
+    {#if arrivalError}<p class="error" role="alert">{arrivalError}</p>{/if}
+    {#each arrivalReview as booking (booking.id)}
+      {@const summary = arrivalPaymentSummary(booking)}
+      {@const balance = Math.max(0,Math.round((arrivalCharges[booking.id] ?? booking.total)*100)-summary.paid)/100}
+      <form class="arrival-review-row" onsubmit={event => submitArrival(event,booking)}>
+        <div>
+          <strong>{guestName(booking.guest,data.guests)}</strong>
+          <small>{propertyName(booking.property,data.properties)} &middot; {booking.room || 'Whole unit'}</small>
+          <small>{shortDate(booking.start)} &ndash; {shortDate(booking.end)}</small>
+        </div>
+        <label>Actual arrival date
+          <input type="date" required min={booking.start}
+            max={booking.end <= dateKey() ? offset(-1,new Date(booking.end+'T12:00:00')) : dateKey()}
+            value={arrivalDates[booking.id] ?? booking.start}
+            onchange={event => {arrivalDates = {...arrivalDates,[booking.id]:event.currentTarget.value};}}>
+        </label>
+        <fieldset class="arrival-payment">
+          <legend>Confirm charges</legend>
+          <p>{!summary.balance ? (summary.paid > 0 ? 'Prepaid in full' : 'No payment due') : summary.paid > 0 ? 'Partially prepaid' : 'Payment upon arrival'}</p>
+          <dl class="arrival-payment-summary">
+            <div><dt>Booked total</dt><dd>{money(booking.total,booking.currency)}</dd></div>
+            <div><dt>Already paid (net)</dt><dd>{money(summary.paid/100,booking.currency)}</dd></div>
+            <div><dt>Balance due</dt><dd>{money(balance,booking.currency)}</dd></div>
+          </dl>
+          {#if summary.balance}
+            <div class="fields">
+              <label>Final booking total
+                <input type="number" name="arrival-total" step="0.01" min={Math.max(0,summary.paid/100)} required
+                  value={arrivalCharges[booking.id] ?? booking.total}
+                  oninput={event => {arrivalCharges = {...arrivalCharges,[booking.id]:event.currentTarget.valueAsNumber};}}>
+              </label>
+              <label>Payment received today (optional)
+                <input type="number" name="arrival-payment" step="0.01" min="0" max={Number.isFinite(balance) ? balance : undefined} placeholder="0.00">
+              </label>
+            </div>
+          {/if}
+        </fieldset>
+        <div class="actions">
+          <button type="submit" class="primary">{arrivalId ? 'Confirm check-in' : 'Guest arrived'}</button>
+          {#if booking.start < dateKey()}
+            <button type="button" onclick={() => recordArrival(booking,true)}>Guest didn&apos;t arrive</button>
+          {/if}
+        </div>
+      </form>
+    {/each}
+    <div class="dialog-actions"><button type="button" onclick={() => closeArrivalReview()}>{arrivalId ? 'Back' : 'Review later'}</button></div>
   </dialog>
 {/if}
 

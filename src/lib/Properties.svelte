@@ -16,11 +16,11 @@
   <div class="card-grid property-grid">
     {#each properties as property}
       {@const spaces = inventory([property])}
-      {@const reserved = occupancy(spaces,bookings,dateKey(),true)}
+      {@const reserved = occupancy(spaces,bookings,dateKey())}
       <article class="panel portfolio-card">
         <header><div><h2>{property.name}</h2><p>{property.mode === 'Both' ? 'Whole unit and rooms' : property.mode}</p></div><span class:full={reserved === spaces.length}>{spaces.length-reserved} open tonight</span></header>
         <ul class="property-spaces">
-          {#each spaces as space}<li><span>{space.room || 'Whole unit'}</span><span class:reserved={reserved > 0}>{occupancy([space],bookings,dateKey()) ? 'Reserved' : reserved ? 'Blocked' : 'Available'}</span></li>{/each}
+          {#each spaces as space}{@const occupied = occupancy([space],bookings,dateKey())}<li><span>{space.room || 'Whole unit'}</span><span class:reserved={occupied > 0}>{occupied ? 'Reserved' : 'Available'}</span></li>{/each}
         </ul>
         <footer class="actions"><button onclick={() => onCalendar(property.id)}>View calendar</button><button onclick={() => onEdit(property)}>Edit property</button></footer>
       </article>
