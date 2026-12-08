@@ -21,6 +21,9 @@ Deno.serve(async request => {
     const server = createClient(url,key,{auth:{autoRefreshToken:false,persistSession:false}});
     const {data:identity,error:authError} = await server.auth.getUser(authorization.slice(7));
     if (authError || !identity.user) return reply(401,{message:'Sign in again to invite an operator.'});
+    const operator = createClient(url,key,{global:{headers:{Authorization:authorization}},auth:{persistSession:false,autoRefreshToken:false}});
+    const session = await operator.rpc('staydesk_session_expiry');
+    if (session.error || !session.data) return reply(401,{message:'Sign in again to invite an operator.'});
 
     const {data:admin,error:adminError} = await server.from('staydesk_admins').select('user_id').eq('user_id',identity.user.id).maybeSingle();
     if (adminError) throw adminError;

@@ -75,7 +75,46 @@ Apply the migrations through `202612030002_workspace_record_directory.sql`. In t
 
 To change a booking, open **Bookings → Details**, edit the fields, and choose **Save changes**. The **Updated** badge appears after a booking detail changes. To remove a test booking, select **Delete booking** from the same editor and confirm the exact guest and dates. This releases availability, removes that booking's payment records from reports, and records the deletion in **Audit**. Guest profiles and issued documents are retained.
 
+## Google Calendar
+
+1. Apply `202612080001_google_calendar.sql`. In Google Cloud, enable the Calendar API and create a **Web application** OAuth client. Register the exact callback URL for the Edge Function, such as `https://PROJECT_REF.supabase.co/functions/v1/google-calendar`. During Google OAuth testing, add the intended operators as test users.
+2. In Supabase Edge Function secrets, set:
+
+   - `GOOGLE_CALENDAR_CLIENT_ID` and `GOOGLE_CALENDAR_CLIENT_SECRET` from Google Cloud.
+   - `GOOGLE_CALENDAR_REDIRECT_URL` to the exact registered Edge Function callback.
+   - `STAYDESK_CALENDAR_RETURN_URL` to the deployed app's `/workspace` URL. Its origin also controls browser access to the integration.
+   - For local testing, set `STAYDESK_CALENDAR_LOCAL_ORIGIN` to `http://localhost:5173` and apply `202612080003_calendar_return_origin.sql`. The same Supabase callback returns the operator to the app origin where they started. If Google stays unavailable and the browser reports a failed CORS preflight, check that `google-calendar` is listed under Supabase **Edge Functions**.
+   - `GOOGLE_CALENDAR_TOKEN_KEY` to a securely generated 32-byte key encoded as standard Base64. Keep the key backed up securely. Changing it requires reconnecting existing accounts.
+   - `GOOGLE_CALENDAR_WORKER_SECRET` to a securely generated random secret. Store the same value in Supabase Vault as `staydesk_calendar_worker`, and store the project URL as `staydesk_calendar_project_url`.
+
+3. Deploy with `supabase functions deploy google-calendar --no-verify-jwt`. The callback authenticates with a short-lived, single-use OAuth state and PKCE. Operator requests validate a Supabase user JWT, and the scheduled worker uses its dedicated secret.
+4. Enable Supabase Cron and `pg_net`, then schedule the worker:
+
+   ```sql
+   select cron.schedule('staydesk-calendar-sync', '* * * * *', $$
+     select net.http_post(
+       url := (select decrypted_secret from vault.decrypted_secrets where name = 'staydesk_calendar_project_url') || '/functions/v1/google-calendar',
+       headers := jsonb_build_object('Content-Type', 'application/json', 'x-calendar-worker',
+         (select decrypted_secret from vault.decrypted_secrets where name = 'staydesk_calendar_worker')),
+       body := '{}'::jsonb,
+       timeout_milliseconds := 50000
+     );
+   $$);
+   ```
+
+5. Apply `202612080004_queue_calendar_sync.sql` so changes are eligible for the next worker run. In Staydesk Settings, open **Google Calendar**, select the property time zone, and connect Google. Confirm a test booking, reschedule it, then cancel it. After the next worker run, verify that Google shows one event that moves and is then removed.
+
+The first sync includes ongoing and future confirmed stays regardless of how close check-in is. Google Calendar reminders are set for 24 hours before check-in. If that time has already passed, the event still appears. Synced stays are updated or removed when their booking changes. Event details contain property, room, and stay times. Disconnecting stops future sync and leaves existing events on the dedicated Google calendar. If access fails, reconnect using the same Google account. If the dedicated calendar was deleted, disconnect and connect again to create a replacement.
+
 ## Vercel preview and production
+
+### Session security rollout
+
+Apply the migrations through `202612080002_idle_sessions.sql` and release the matching frontend and Edge Functions together. Operators with older sessions may be asked to sign in again. Supabase blocks protected reads and writes after 15 minutes without recorded activity, even if a browser tab was suspended. An active tab records interaction in batches. Automatic token refreshes and the Google Calendar worker do not extend an operator session.
+
+In staging, verify that active use keeps the session open, an idle session returns to sign-in, logging out invalidates the session across tabs, and fresh login restores access. Check sign-in, password recovery, invitations, calendar authorization, and receipt printing under the production security headers before promotion. These controls address parts of OWASP session and browser hardening guidance. A full ASVS assessment requires testing the deployed system and reviewing the Supabase, Vercel, and Google Cloud settings.
+
+### Deployment checks
 
 - Import the Staydesk GitHub repository using the **SvelteKit** preset and Node.js **22.x**. Keep the default output directory. The static adapter automatically generates `.vercel/output` with extensionless routes and the sign-in redirect.
 - Set `PUBLIC_SUPABASE_URL` and `PUBLIC_SUPABASE_PUBLISHABLE_KEY` for the intended Preview and Production environments before building. Use a staging Supabase project for preview when available. Keep service credentials in Supabase Edge Function secrets.

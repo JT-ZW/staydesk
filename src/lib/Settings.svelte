@@ -1,12 +1,13 @@
 <script>
   import {workspaceSettings, documentNumber} from '#lib/settings.js';
   import GuestDocument from '#lib/GuestDocument.svelte';
+  import GoogleCalendar from '#lib/GoogleCalendar.svelte';
   import {dateKey,offset} from '#lib/model.js';
-  export let settings, documents, onSave, onPreview;
+  export let settings, documents, onSave, onPreview, workspaceId, calendarReturn = '';
 
-  const sections = [['Business profile','Contact details and guest-facing identity'],['Booking defaults','Stay times, booking status, and sources'],['Currencies','Accepted currencies and booking default'],['Guest documents','Branding, numbering, and issued documents']];
+  const sections = [['Business profile','Contact details and guest-facing identity'],['Booking defaults','Stay times, booking status, and sources'],['Currencies','Accepted currencies and booking default'],['Guest documents','Branding, numbering, and issued documents'],['Google Calendar','Sync confirmed bookings and check-in reminders']];
   const currencyCodes = new Set(Intl.supportedValuesOf('currency'));
-  let section = sections[0][0], draft = workspaceSettings(settings);
+  let section = calendarReturn ? 'Google Calendar' : sections[0][0], draft = workspaceSettings(settings);
   let currencyInput = '', sourceInput = '', error = '', feedback = '', previewType = 'Quotation';
   $: currencies = draft.currencies.split(',');
   $: dirty = JSON.stringify(draft) !== JSON.stringify(workspaceSettings(settings));
@@ -71,7 +72,9 @@
     <section class="panel">
       <div class="panelhead"><div><h2>{section}</h2><p>{sections.find(([name]) => name === section)[1]}</p></div></div>
       <div class="settings-fields">
-        {#if section === 'Business profile'}
+        {#if section === 'Google Calendar'}
+          <GoogleCalendar {workspaceId} workspaceName={settings.name} {calendarReturn} />
+        {:else if section === 'Business profile'}
           <div class="fields">
             <label>Business name<input required maxlength="100" bind:value={draft.name}></label>
             <label>Guest contact email<input type="email" bind:value={draft.email} placeholder="reservations@example.com"></label>
@@ -118,10 +121,10 @@
         {/if}
         {#if error}<p class="error" role="alert">{error}</p>{/if}
       </div>
-      <div class="settings-footer">
+      {#if section !== 'Google Calendar'}<div class="settings-footer">
         <span role="status">{dirty ? 'Unsaved changes' : feedback}</span>
         <div class="actions"><button disabled={!dirty} onclick={reset}>Discard changes</button><button class="primary" disabled={!dirty} onclick={save}>Save settings</button></div>
-      </div>
+      </div>{/if}
     </section>
     {#if section === 'Guest documents'}
       <section class="panel">
