@@ -2,6 +2,7 @@
   import { onMount, tick } from 'svelte';
   import { canCheckIn, resolveArrival, arrivalPaymentSummary, applyArrivalPayment, database, saveDatabase, seed, statuses, dateKey, offset, conflict, conflictingStays, changesBookingAllocation, bookingAlternatives, hasPastStayChange, inventory, occupancy } from '#lib/model.js';
   import {supabase} from '#lib/supabase.js';
+  import {watchSession} from '#lib/session.js';
   import {readCloudWorkspace,writeCloudWorkspace} from '#lib/cloud-workspace.js';
   import Brand from '#lib/Brand.svelte';
   import BookingGuest from '#lib/BookingGuest.svelte';
@@ -26,6 +27,8 @@
   let routeData;
   export {routeData as data};
   let ready = false, loadFailed = false;
+  let leavingSession = false;
+  let calendarReturn = '';
   const emptyWorkspace = {settings:{name:'Workspace',currencies:'USD'},bookings:[],guests:[],properties:[],documents:[]};
   const navigation = [['Dashboard','◫'],['Bookings','≡'],['Calendar','▦'],['Properties','⌂'],['Guests','♙'],['Reports','▥'],['Settings','⚙'],['Audit','≡'],['Admin','◇']];
   let page = 'Dashboard', editor = '', error = '', draft = {}, documentPreview = null;
@@ -49,7 +52,9 @@
   async function initialize() {
     loadFailed = false;
     ready = await runProcess('Loading workspace',async () => {
-      database.set(await readCloudWorkspace());
+      const loaded = await readCloudWorkspace();
+      if (leavingSession) return false;
+      database.set(loaded);
     },{join:true,error:'Could not load the workspace. Check the connection and database setup.'});
     loadFailed = !ready;
     if (ready && !$database.active && $database.isAdmin) page = 'Admin';
@@ -57,9 +62,18 @@
     if (ready && overdueArrivals.length) reviewingArrivals = true;
   }
   onMount(() => {
+    const url = new URL(window.location.href);
+    const calendar = url.searchParams.get('calendar');
+    if (['connected','failed','consent-denied','authorization-expired','token-exchange','calendar-permission','calendar-account','api-disabled','calendar-create','connection-storage'].includes(calendar)) {
+      calendarReturn = calendar;
+      page = 'Settings';
+      url.searchParams.delete('calendar');
+      void goto(url,{state:{},shallow:true,replace:true});
+    }
     void initialize();
     notificationNavigation.set(openNotificationPage);
-    return () => notificationNavigation.set(null);
+    const stopSession = watchSession(routeData.expiresAt,expireSession);
+    return () => {stopSession(); notificationNavigation.set(null);};
   });
   $: workspace = $database.workspaces[$database.active];
   $: data = workspace?.data ?? emptyWorkspace;
@@ -135,11 +149,28 @@
   }
   function signOut() {
     return runProcess('Signing out',async () => {
+        const {error:sessionError} = await supabase().rpc('staydesk_end_session');
+        if (sessionError) throw sessionError;
+        leavingSession = true;
+        clearWorkspace();
         const {error} = await supabase().auth.signOut({scope:'local'});
-        if (error) throw error;
-        database.set({active:null,workspaces:{}});
         await goto('/sign-in',{replace:true});
+        if (error) throw error;
     });
+  }
+  function clearWorkspace() {
+    ready = false;
+    editor = '';
+    reviewingArrivals = false;
+    documentPreview = null;
+    database.set({active:null,workspaces:{}});
+  }
+  function expireSession() {
+    if (leavingSession) return;
+    leavingSession = true;
+    clearWorkspace();
+    void supabase().auth.signOut({scope:'local'}).catch(() => {});
+    void goto('/sign-in?session=expired',{replace:true});
   }
   function beforeUnload(event) {
     if (!editorDirty) return;

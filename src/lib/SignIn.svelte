@@ -9,11 +9,15 @@
   let passwordVisible = $state(false);
   let message = $state('');
   let recoveryUser = $state('');
+  let sessionEnded = $state(false);
 
   onMount(() => {
+    const params = new URL(window.location.href).searchParams;
+    sessionEnded = params.get('session') === 'expired';
     if (!updatePassword || !configured) return;
+    const recoveryCallback = params.has('code');
     const {data:{subscription}} = supabase().auth.onAuthStateChange((event,session) => {
-      if (event === 'PASSWORD_RECOVERY') recoveryUser = session?.user.id ?? '';
+      if (event === 'PASSWORD_RECOVERY' && recoveryCallback) recoveryUser = session?.user.id ?? '';
       else if (event === 'SIGNED_OUT' || (recoveryUser && session?.user.id !== recoveryUser)) recoveryUser = '';
     });
     return () => subscription.unsubscribe();
@@ -26,15 +30,16 @@
     await runProcess(updatePassword ? 'Updating password' : recovery ? 'Requesting reset link' : 'Signing in',async () => {
       const auth = supabase().auth;
       if (updatePassword) {
-        const {data,error:sessionError} = await auth.getSession();
-        if (sessionError || !recoveryUser || data.session?.user.id !== recoveryUser) throw new Error('Reset session unavailable');
+        const {data,error:sessionError} = await auth.getUser();
+        if (sessionError || !recoveryUser || data.user?.id !== recoveryUser) throw new Error('Reset session unavailable');
         const {error} = await auth.updateUser({password:fields.get('password')});
         if (error) throw error;
         const {error:signOutError} = await auth.signOut({scope:'local'});
         if (signOutError) throw signOutError;
         await goto('/sign-in',{replace:true});
       } else if (recovery) {
-        const {error} = await auth.resetPasswordForEmail(fields.get('email'),{redirectTo:location.origin+'/update-password'});
+        const email = fields.get('email').trim();
+        const {error} = await auth.resetPasswordForEmail(email,{redirectTo:new URL('/update-password',location.origin).href});
         if (error) throw error;
         message = 'If your account exists, check your email for a reset link.';
       } else {
@@ -47,7 +52,10 @@
   }
 </script>
 
-<svelte:head><title>{updatePassword ? 'Choose password' : recovery ? 'Reset password' : 'Sign in'} | Staydesk</title></svelte:head>
+<svelte:head>
+  <title>{updatePassword ? 'Choose password' : recovery ? 'Reset password' : 'Sign in'} | Staydesk</title>
+  {#if updatePassword}<meta name="referrer" content="no-referrer">{/if}
+</svelte:head>
 
 <main class="auth-shell">
   <section class="auth-intro" aria-label="About Staydesk">
@@ -59,6 +67,9 @@
       <h1>{updatePassword ? 'Choose a new password' : recovery ? 'Reset your password' : 'Sign in to Staydesk'}</h1>
       <p>{updatePassword ? 'Use the same browser where you requested the reset link.' : recovery ? 'Use the email address associated with your account.' : 'Use your work email to access your workspace.'}</p>
       <form onsubmit={submit}>
+        {#if !recovery && !updatePassword && sessionEnded}
+          <p class="auth-note" role="status">Your session ended. Sign in again to continue.</p>
+        {/if}
         {#if !configured}<p class="auth-note">Account sign-in requires a configured Supabase project.</p>
         {:else if updatePassword && !recoveryUser}<p class="auth-note">Open a valid reset link in this browser to choose a new password. <a href="/forgot-password">Request a new link</a></p>{/if}
         {#if !updatePassword}<label>Work email<input type="email" name="email" autocomplete="username" placeholder="you@example.com" required disabled={!configured}></label>{/if}

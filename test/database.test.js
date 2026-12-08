@@ -19,8 +19,11 @@ test('all Supabase migrations enforce operator isolation, optimistic writes, ava
       create role service_role bypassrls;
       create schema auth;
       create table auth.users(id uuid primary key,email text,is_sso_user boolean default false);
+      create table auth.sessions(id uuid primary key,user_id uuid references auth.users,created_at timestamptz default now());
       create function auth.uid() returns uuid language sql stable as
         $$select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid$$;
+      create function auth.jwt() returns jsonb language sql stable as
+        $$select jsonb_build_object('session_id',current_setting('request.jwt.claim.session_id',true))$$;
       grant usage on schema auth to authenticated;
     `);
     const migrations = new URL('../supabase/migrations/',import.meta.url);
@@ -28,11 +31,17 @@ test('all Supabase migrations enforce operator isolation, optimistic writes, ava
       await db.exec(await readFile(new URL(file,migrations),'utf8'));
     }
     await db.query('insert into auth.users(id,email) values ($1,$2),($3,$4),($5,$6)',[admin,'admin@example.test',operator,'operator@example.test',outsider,'other@example.test']);
+    const sessions = {[admin]:id(101),[operator]:id(102),[outsider]:id(103)};
+    for (const [user,session] of Object.entries(sessions)) {
+      await db.query('insert into auth.sessions(id,user_id) values ($1,$2)',[session,user]);
+    }
     await db.query('insert into public.staydesk_admins values ($1)',[admin]);
     await db.query('insert into public.staydesk_workspaces(id,data) values ($1,$3),($2,$3)',[workspace,other,snapshot([])]);
-    async function as(user) {
+    async function as(user, touch = true) {
       await db.exec('reset role; set role authenticated;');
       await db.query("select set_config('request.jwt.claim.sub',$1,false)",[user]);
+      await db.query("select set_config('request.jwt.claim.session_id',$1,false)",[sessions[user]]);
+      if (touch) assert.ok((await db.query('select public.staydesk_touch_session() as expires')).rows[0].expires);
     }
     const assign = async target => (await db.query('select public.staydesk_assign_operator($1,$2) as result',[target,'operator@example.test'])).rows[0].result;
     await as(operator);
@@ -113,5 +122,16 @@ test('all Supabase migrations enforce operator isolation, optimistic writes, ava
     await as(operator);
     assert.equal((await db.query('select id from public.staydesk_workspaces')).rows.length,0);
     assert.equal((await db.query('select id from public.staydesk_audit')).rows.length,0);
+    await db.exec('reset role');
+    await db.query("update public.staydesk_session_activity set last_activity = now()-interval '15 minutes' where session_id=$1",[sessions[admin]]);
+    await as(admin,false);
+    assert.equal((await db.query('select public.staydesk_touch_session() as expires')).rows[0].expires,null);
+    assert.equal((await db.query('select id from public.staydesk_workspaces')).rows.length,0);
+    assert.equal((await db.query('update public.staydesk_workspaces set enabled=true returning id')).rows.length,0);
+    await assert.rejects(assign(workspace),/active sessions/);
+    await as(operator);
+    await db.query('select public.staydesk_end_session()');
+    assert.equal((await db.query('select public.staydesk_session_expiry() as expires')).rows[0].expires,null);
+    assert.equal((await db.query('select public.staydesk_touch_session() as expires')).rows[0].expires,null);
   } finally { await db.close(); }
 });
